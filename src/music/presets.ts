@@ -89,6 +89,156 @@ export const auroraB: Preset = {
   air: { level: 1, wind: 0.02, grains: 0, grainPool: [] },
 };
 
+// ── winter: 阴雪 · 雪停 · 晴雪 · 雪暮, then 极光 (auroraA) ─────────────────────
+// From the user's prompt (提示词.md, 冬天): Nordic ethereal ambient, one winter world breathing four
+// ways: 阴雪 the sound buried under snow, 雪停 the world turning clear, 晴雪 sunlight glinting in
+// ice, 雪暮 the dusk going blue with warm lights far off (the aurora itself is the next step).
+// No tune, no beat: an airy breathing bed (not the summer's pad, and it doesn't pulse with the
+// steps), sparse kantele harmonics, glass, wind. All on D major pentatonic (D E F♯ A B), as the
+// aurora is, so every step crossfades into the next; the crossfades are slow (18 s), like weather.
+// The steps differ by brightness (bed and note cutoffs), harmony, wind, density and reverb.
+
+const PENTA = [50, 52, 54, 57, 59, 62, 64, 66, 69, 71, 74, 76, 78, 81, 83, 86, 88, 90, 93, 95, 98];
+const penta = (lo: number, hi: number) => PENTA.filter((n) => n >= lo && n <= hi);
+
+/** 阴雪: low cloud, snow falling. A low muffled bed, wind under the snow, a dark kantele note every ten seconds or more. */
+export const yinxue: Preset = {
+  id: 'yinxue',
+  title: '阴雪',
+  gain: 0.8,
+  crossfade: 18,
+  reverb: { seconds: 6, wet: 0.75 },
+  bed: { level: 0.2, cutoff: 700, hold: [22, 32], fade: 10, breath: 0.6, shimmer: 6 },
+  // low and blurred, hardly moving: open fifths and a sus2
+  chords: [
+    { notes: [45, 50, 57] }, // A2 D3 A3
+    { notes: [47, 54, 57] }, // B2 F♯3 A3
+    { notes: [45, 52, 57] }, // A2 E3 A3
+    { notes: [50, 52, 57] }, // D3 E3 A3
+  ],
+  order: 'cycle',
+  notes: {
+    level: 0.85,
+    cutoff: 1600,
+    voices: [{ voice: 'kantele', pool: penta(57, 74), gap: [11, 20], hush: 0.15, vel: 0.4, chordBias: 0.6, fall: 0.7, hold: [3, 5] }],
+  },
+  air: { level: 1, wind: 0.06, windHz: 320, windSwell: 0.7, grains: 0, grainPool: [] },
+};
+
+/** 雪停: the snow stops, the cloud thins. The bed opens, the wind dies down, a glass harmonic now and then. */
+export const xueting: Preset = {
+  id: 'xueting',
+  title: '雪停',
+  gain: 0.67,
+  crossfade: 18,
+  reverb: { seconds: 6.5, wet: 0.8 },
+  bed: { level: 0.19, cutoff: 1300, hold: [18, 26], fade: 9, breath: 0.45, shimmer: 7 },
+  // open fifths, suspensions and ninths: the space opening out
+  chords: [
+    { notes: [50, 57, 64] }, // D sus2 (D A E)
+    { notes: [45, 52, 59, 64] }, // A sus2 with its ninth on top
+    { notes: [47, 54, 59, 64] }, // B sus4 (B F♯ B E)
+    { notes: [50, 57, 62, 66] }, // D with F♯: a little light
+  ],
+  order: 'cycle',
+  notes: {
+    level: 0.85,
+    cutoff: 3200,
+    voices: [
+      {
+        voice: 'kantele',
+        pool: penta(62, 81),
+        gap: [8, 14],
+        hush: 0.12,
+        vel: 0.42,
+        chordBias: 0.6,
+        fall: 0.65,
+        answer: { voice: 'frost', pool: penta(86, 95), prob: 0.22, delay: [1.5, 4], vel: 0.12 },
+      },
+    ],
+  },
+  air: { level: 1, wind: 0.025, windHz: 380, windSwell: 0.5, grains: 0.05, grainPool: penta(93, 98) },
+};
+
+/** 晴雪: blue sky, the snow dazzling. Brighter in tone, not louder: clear kantele, glints of ice left and right. */
+export const qingxue: Preset = {
+  id: 'qingxue',
+  title: '晴雪',
+  gain: 0.7,
+  crossfade: 18,
+  reverb: { seconds: 6.5, wet: 0.85 },
+  bed: { level: 0.17, cutoff: 2600, hold: [16, 22], fade: 8, breath: 0.3, shimmer: 10 },
+  // wide and light, warm: sixths and ninths spread out
+  chords: [
+    { notes: [50, 57, 66, 71] }, // D6 (D A F♯ B)
+    { notes: [45, 52, 59, 66] }, // A sus2 with F♯
+    { notes: [47, 54, 62, 69] }, // Bm7 (B F♯ D A)
+    { notes: [52, 57, 64, 71] }, // E A E B: suspended, open
+  ],
+  order: 'cycle',
+  notes: {
+    level: 0.85,
+    cutoff: 6000,
+    voices: [
+      {
+        voice: 'kantele',
+        pool: penta(66, 86),
+        gap: [5, 10],
+        hush: 0.1,
+        vel: 0.4,
+        chordBias: 0.55,
+        fall: 0.6,
+        // now and then a second string a moment later, the two ringing together
+        answer: { voice: 'kantele', pool: penta(74, 88), prob: 0.3, delay: [0.25, 0.8], vel: 0.25 },
+      },
+      { voice: 'frost', pool: penta(86, 98), gap: [10, 18], hush: 0.2, vel: 0.1, chordBias: 0.5, fall: 0.5 },
+    ],
+  },
+  air: { level: 1, wind: 0.008, windHz: 500, grains: 0.45, grainPool: penta(93, 105), fm: true },
+};
+
+/**
+ * 雪暮: the snow going blue, the village lights coming on far away. Slow flowing bed in the longest
+ * reverb, sparse soft kantele, glass high up, and a small warm bell somewhere far off now and then
+ * (never a carol, never sleigh bells). A touch of mystery from B minor, a little quieter than 晴雪.
+ */
+export const xuemu: Preset = {
+  id: 'xuemu',
+  title: '雪暮',
+  gain: 0.72,
+  crossfade: 18,
+  reverb: { seconds: 9, wet: 1 },
+  bed: { level: 0.19, cutoff: 1800, hold: [22, 30], fade: 11, breath: 0.5, shimmer: 9 },
+  chords: [
+    { notes: [47, 54, 62, 69] }, // Bm7
+    { notes: [50, 57, 64, 69] }, // D sus2
+    { notes: [52, 59, 62, 66] }, // E B D F♯: Em9 without its third
+    { notes: [45, 52, 57, 64] }, // A E A E: open
+  ],
+  order: 'cycle',
+  notes: {
+    level: 0.85,
+    cutoff: 3600,
+    voices: [
+      {
+        voice: 'kantele',
+        pool: penta(62, 81),
+        gap: [8, 15],
+        hush: 0.15,
+        vel: 0.38,
+        chordBias: 0.65,
+        fall: 0.7,
+        answer: { voice: 'frost', pool: penta(86, 95), prob: 0.3, delay: [2, 5], vel: 0.11 },
+      },
+      { voice: 'bell', pool: penta(81, 93), gap: [16, 30], hush: 0.25, vel: 0.1, chordBias: 0.7, fall: 0.5 },
+    ],
+  },
+  air: { level: 1, wind: 0.012, windHz: 420, windSwell: 0.5, grains: 0.06, grainPool: penta(95, 105) },
+};
+
+/** the winter music for each scene tier (0 = 阴雪 … 4 = 极光) */
+export const WINTER = [yinxue, xueting, qingxue, xuemu, auroraA];
+
 // ── summer: one per scene tier, from the prompts in 提示词.md ─────────────
 // The music comes in slowly: 黄土 is a dark hum under the hooves and the stone, 流霞 is open and wide.
 // All in D or G so a tier change crossfades without a jolt; each step a little brighter:
@@ -231,4 +381,4 @@ export const caoyuan: Preset = {
 /** the summer music for each scene tier (0 = 黄土 … 4 = 流霞) */
 export const SUMMER = [huangtu, chuqing, qingye, jinmu, liuxia];
 
-export const PRESETS: Preset[] = [...SUMMER, caoyuan, auroraA, auroraB];
+export const PRESETS: Preset[] = [...SUMMER, caoyuan, ...WINTER.slice(0, 4), auroraA, auroraB];

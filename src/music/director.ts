@@ -11,7 +11,7 @@ import { tierOf } from '../config';
 import { loadRun } from '../save';
 import { winter } from '../season';
 import { Music, type Preset } from './engine';
-import { PRESETS, SUMMER, auroraA, caoyuan } from './presets';
+import { PRESETS, SUMMER, WINTER, auroraA, caoyuan } from './presets';
 
 const CROSSFADE = 6;
 
@@ -69,21 +69,21 @@ export class Director {
     if (level === undefined) level = this.titleLevel ??= loadRun()?.sceneLevel ?? 1;
     else this.titleLevel = null;
     const tier = tierOf(level);
-    // winter has only its top step so far
-    if (winter()) return tier === 4 ? auroraA : null;
-    return SUMMER[tier];
+    return (winter() ? WINTER : SUMMER)[tier];
   }
 
   private switchTo(p: Preset | null, out: { ctx: AudioContext; out: AudioNode }) {
     if (p === this.playing) return;
     const old = this.current;
-    old?.stop(CROSSFADE);
+    // the slower of the two pieces' crossfades (winter changes like weather, over 18 s)
+    const fade = Math.max(p?.crossfade ?? CROSSFADE, this.playing?.crossfade ?? CROSSFADE);
+    old?.stop(fade);
     this.playing = p;
     this.current = null;
     if (!p) return;
     const m = new Music(out.ctx, out.out);
     if (old) m.inherit(old);
-    m.play(p, this.volume, old ? CROSSFADE : 3);
+    m.play(p, this.volume, old ? fade : 3);
     m.live((e) => this.fail(e));
     this.current = m;
   }

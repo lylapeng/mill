@@ -15,7 +15,8 @@
 
 import { fill, link, makeReverb } from '../audio';
 
-export type Voice = 'kantele' | 'celesta' | 'glass' | 'flute' | 'cello' | 'pluck' | 'wood' | 'harp' | 'kalimba' | 'marimba';
+export type Voice =
+  | 'kantele' | 'celesta' | 'glass' | 'frost' | 'bell' | 'flute' | 'cello' | 'pluck' | 'wood' | 'harp' | 'kalimba' | 'marimba';
 export type Bus = 'bed' | 'notes' | 'air';
 
 /** `low`: a low drone note under the chord, heard only in phases that ask for it */
@@ -65,6 +66,8 @@ export type Preset = {
   id: string;
   title: string;
   gain: number;
+  /** seconds to crossfade into (and out of) this piece on a tier change; 6 if not given */
+  crossfade?: number;
   reverb: { seconds: number; wet: number };
   /** seconds per beat when nobody is walking; while walking it snaps to whole steps */
   beat?: number;
@@ -94,7 +97,18 @@ export type Preset = {
   phases?: Phase[];
   arp?: Arp;
   notes: { level: number; cutoff?: number; voices: NoteVoice[] };
-  air: { level: number; wind: number; grains: number; grainPool: number[] };
+  air: {
+    level: number;
+    wind: number;
+    grains: number;
+    grainPool: number[];
+    /** the wind's centre: low is muffled, as under snow (600 if not given) */
+    windHz?: number;
+    /** how far the wind's loudness rises and falls, slowly (0..1) */
+    windSwell?: number;
+    /** grains as small FM chimes (glints of ice in the sun) instead of plain sine blips */
+    fm?: boolean;
+  };
 };
 
 const mtof = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
@@ -216,7 +230,7 @@ export class Music {
     this.nextGrain = now + 2;
     this.nextArp = now + 4;
     this.arpStep = 0;
-    this.startWind(p.air.wind);
+    this.startWind(p.air.wind, p.air.windHz, p.air.windSwell);
     if (p.bed.root) this.startRoot(p.bed.root.note, p.bed.root.level);
   }
 
@@ -683,6 +697,14 @@ export class Music {
       case 'glass':
         this.partials(t, f, vel, pan, [[1, 1, 4], [2.76, 0.3, 2.2], [5.4, 0.12, 0.9]], 0.003);
         break;
+      case 'frost':
+        // a glass harmonic: no strike, it swells in, two tones a hair apart beating slowly
+        this.partials(t, f, vel, pan, [[1, 1, 5.5], [1.0025, 0.7, 5], [2, 0.06, 2.5]], 0.45);
+        break;
+      case 'bell':
+        // a small warm bell far off: round, its overtones soft and gone first (the distance is the reverb)
+        this.partials(t, f, vel, pan, [[1, 1, 4.5], [2, 0.25, 2.2], [3.01, 0.1, 1.1], [4.17, 0.05, 0.6]], 0.004);
+        break;
       case 'pluck':
         this.pluck(t, f, vel, pan);
         break;
@@ -1038,34 +1060,57 @@ export class Music {
     this.loops.push(o);
   }
 
-  private startWind(level: number) {
+  private startWind(level: number, hz?: number, swell = 0) {
     if (level <= 0) return;
+    // the winter winds (which name their own centre) also lose the brown noise's rumble below 90 Hz;
+    // the aurora's wind keeps the sound the user signed off
+    const rumble = hz === undefined;
+    hz ??= 600;
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = this.brown;
     src.loop = true;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = 600;
+    bp.frequency.value = hz;
     bp.Q.value = 0.7;
     // gusts: the band drifts up and down
     const lfo = ctx.createOscillator();
     lfo.frequency.value = 0.07;
     const depth = ctx.createGain();
-    depth.gain.value = 250;
+    depth.gain.value = hz * 0.42;
     link(lfo, depth);
     this.mod(depth, bp.frequency);
     const g = ctx.createGain();
     g.gain.value = level;
-    link(src, bp, g, this.buses.air.lp);
+    if (rumble) link(src, bp, g, this.buses.air.lp);
+    else {
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 90;
+      link(src, hp, bp, g, this.buses.air.lp);
+    }
     src.start();
     lfo.start();
     this.loops.push(src, lfo);
+    if (swell > 0) {
+      // and the loudness rises and falls over half a minute or so (never quite to nothing)
+      g.gain.value = level * (1 - swell * 0.5);
+      const slow = ctx.createOscillator();
+      slow.frequency.value = rand(0.025, 0.04);
+      const amount = ctx.createGain();
+      amount.gain.value = level * swell * 0.5;
+      link(slow, amount);
+      this.mod(amount, g.gain);
+      slow.start();
+      this.loops.push(slow);
+    }
   }
 
   /** a glint of frost: a very short, very quiet high tone */
   private grain(t: number, note: number) {
     const ctx = this.ctx;
+    if (this.preset?.air.fm) return this.chime(t, note);
     const dur = rand(0.04, 0.14);
     const o = ctx.createOscillator();
     o.frequency.value = mtof(note);
@@ -1077,5 +1122,31 @@ export class Music {
     this.panned(e, 'air', rand(-0.9, 0.9));
     o.start(t);
     o.stop(t + dur + 0.02);
+  }
+
+  /** a glint of ice in the sun: a tiny FM chime whose brightness goes almost at once, anywhere left to right */
+  private chime(t: number, note: number) {
+    const ctx = this.ctx;
+    const f = mtof(note);
+    const dur = rand(0.6, 1.4);
+    const o = ctx.createOscillator();
+    o.frequency.value = f;
+    const m = ctx.createOscillator();
+    m.frequency.value = f * 3.5;
+    const index = ctx.createGain();
+    index.gain.setValueAtTime(f * 1.2, t);
+    index.gain.exponentialRampToValueAtTime(f * 0.02, t + 0.15);
+    link(m, index);
+    this.mod(index, o.frequency);
+    const e = ctx.createGain();
+    e.gain.setValueAtTime(0, t);
+    e.gain.linearRampToValueAtTime(rand(0.015, 0.04), t + 0.004);
+    e.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    link(o, e);
+    this.panned(e, 'air', rand(-0.9, 0.9));
+    for (const x of [o, m]) {
+      x.start(t);
+      x.stop(t + dur + 0.02);
+    }
   }
 }
