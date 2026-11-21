@@ -4,11 +4,11 @@
 
 export type Season = 'xmas' | null;
 
-/** Christmas snow: 10 December to 1 January, both days included, local time. */
+/** Christmas snow: 25 November to 1 January, both days included, local time. */
 export function seasonOn(date: Date): Season {
   const m = date.getMonth() + 1;
   const d = date.getDate();
-  if ((m === 12 && d >= 10) || (m === 1 && d === 1)) return 'xmas';
+  if ((m === 11 && d >= 25) || m === 12 || (m === 1 && d === 1)) return 'xmas';
   return null;
 }
 
