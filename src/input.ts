@@ -2,7 +2,7 @@
 // Touching the left/right half of the screen steps; holding a side steers on the
 // grassland; dragging sideways turns your head (touch has no mouse to look with).
 
-export type Intent = 'stepLeft' | 'stepRight' | 'dash' | 'upgradeMill' | 'upgradeScene' | 'mute';
+export type Intent = 'stepLeft' | 'stepRight' | 'dash' | 'tap' | 'upgradeMill' | 'upgradeScene' | 'mute';
 
 const KEYS: Record<string, Intent> = {
   KeyA: 'stepLeft',
@@ -18,6 +18,7 @@ const KEYS: Record<string, Intent> = {
 interface Touch {
   x0: number;
   x: number;
+  t0: number;
   side: 'L' | 'R' | 'half' | 'one' | null;
 }
 
@@ -80,7 +81,7 @@ export class Input {
     if (side === 'one') this.foot = this.foot === 'L' ? 'R' : 'L';
     const step = side === undefined ? (x < 0.5 ? 'L' : 'R') : side === 'one' ? this.foot : side;
     if (step) this.emit(step === 'L' ? 'stepLeft' : 'stepRight');
-    this.touches.set(id, { x0: x, x, side: side === undefined ? 'half' : side });
+    this.touches.set(id, { x0: x, x, t0: performance.now(), side: side === undefined ? 'half' : side });
     this.updateTouch();
   }
 
@@ -92,7 +93,10 @@ export class Input {
   }
 
   pointerUp(id: number) {
-    if (!this.touches.delete(id)) return;
+    const t = this.touches.get(id);
+    if (!t) return;
+    this.touches.delete(id);
+    if (performance.now() - t.t0 < 220 && Math.abs(t.x - t.x0) < 0.04) this.emit('tap');
     if (this.touches.size === 0) this.lookX = 0;
     this.updateTouch();
   }
@@ -103,7 +107,7 @@ export class Input {
       return;
     }
     // the newest finger decides
-    let t: Touch = { x0: 0.5, x: 0.5, side: null };
+    let t: Touch = { x0: 0.5, x: 0.5, t0: 0, side: null };
     for (const v of this.touches.values()) t = v;
     const side = t.side === 'half' ? (t.x < 0.5 ? 'L' : 'R') : t.side;
     // the single hoof steers by dragging the thumb on it

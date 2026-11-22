@@ -26,7 +26,7 @@ export const ANIMALS: Record<AnimalId, AnimalDef> = {
   ox: {
     id: 'ox',
     name: '牛',
-    blurb: '力气大，步子慢。每一圈都很实在。',
+    blurb: '力气大，步子稳。走顺后松手也能滑行很远。',
     stepPower: 0.26,
     drag: 0.62,
     maxSpeed: 1.4,
@@ -37,7 +37,7 @@ export const ANIMALS: Record<AnimalId, AnimalDef> = {
   horse: {
     id: 'horse',
     name: '马',
-    blurb: '跑得快，也停得快。要一直催着自己。',
+    blurb: '跑得快，停得也快。步子催急了能放开疾驰。',
     stepPower: 0.9,
     drag: 1.6,
     maxSpeed: 2.2,
@@ -48,7 +48,7 @@ export const ANIMALS: Record<AnimalId, AnimalDef> = {
   donkey: {
     id: 'donkey',
     name: '驴',
-    blurb: '最倔的一个。据说，也最想走。',
+    blurb: '性子最倔，偶尔会停下来望远。顺着它歇半拍能攒下一股劲。',
     stepPower: 0.5,
     drag: 1.0,
     maxSpeed: 1.7,
@@ -61,7 +61,7 @@ export const ANIMALS: Record<AnimalId, AnimalDef> = {
   stag: {
     id: 'stag',
     name: '鹿',
-    blurb: '从林子里走出来的。步子轻，角很沉。',
+    blurb: '步子极轻，落磨的鸟不怕它。它也能更早望见远处的草原。',
     stepPower: 0.9,
     drag: 1.6,
     maxSpeed: 2.2,
@@ -177,10 +177,10 @@ export const TEXT = {
   /** the same, for a phone */
   touchControls: '左右两边交替点屏幕，迈步',
   touchMirageAction: '奔向它',
-  touchEndingHint: '按住屏幕左边或右边，随便跑',
+  touchEndingHint: '按住左右转向　·　轻点停步吃草',
   /** one-handed: a single hoof under the thumb */
   oneHandControls: '拇指一下一下点蹄子，迈步',
-  oneHandEndingHint: '按住蹄子往左往右拖，随便跑',
+  oneHandEndingHint: '按住蹄子左右拖转向　·　轻点停步吃草',
   hands: { both: '双手', left: '单手 · 左', right: '单手 · 右' },
   /** the stag, before following */
   lockedNote: '关注后解锁',
@@ -221,8 +221,76 @@ export const TEXT = {
   pityHint: '草原比上次清楚了一些。',
   stumble: '乱了步子',
   snap: '绳子断了。',
-  // the grassland lies under snow at Christmas
-  get freeLines() {
-    return ['你自由了。', winter() ? '这片雪原，是真的。' : '这片草原，是真的。'];
+  /** tug-of-war rope struggle */
+  ropeAction: '交替迈步挣绳',
+  touchRopeAction: '左右交替点，挣断它',
+  oneHandRopeAction: '连点蹄子，挣断它',
+  ropeWearLow: '麻绳磨起了一层毛。',
+  ropeWearHigh: '绳股松了一半，再使几回劲。',
+  /** stray grass tuft on the path */
+  tuftCue: '停步，吃一口草',
+  tuftGrass: '嚼到了一点外面的青草味。',
+  tuftSnow: '雪下还压着一缕干草香。',
+  get tuftEaten() {
+    return winter() ? this.tuftSnow : this.tuftGrass;
   },
+  /** perched bird interaction */
+  birdScared: '脚步太急，它飞走了。',
+  birdQuietCue: '放慢步子，听它唱完',
+  birdSang: '{bird}在磨杆上唱完了一整段。',
+  birdNames: {
+    bluetit: '蓝山雀',
+    greattit: '大山雀',
+    sparrow: '麻雀',
+    willowtit: '褐头山雀',
+  } as Record<string, string>,
+  /** animal-specific feel cues */
+  oxGlideCue: '顺势滑行',
+  horseGallopCue: '疾驰',
+  donkeyStubbornCue: '它停下来望了望远处',
+  donkeyCharged: '它记住了远处的方向。',
+  freeLine: '你自由了。',
+  freeGrass: '这片草原，是真的。',
+  /** the grassland lies under snow at Christmas */
+  freeSnow: '这片雪原，是真的。',
+  get freeLines() {
+    return [this.freeLine, winter() ? this.freeSnow : this.freeGrass];
+  },
+  /** the loading screen, before the models arrive */
+  loading: '一圈，又一圈',
+  /** the web page's own words (the canvas UI of WeChat and Xiaohongshu still writes its own) */
+  ui: {
+    flour: '面粉',
+    /** the unit of flour; 1 jin is half a kilogram */
+    jin: '斤',
+    amount: '{n} 斤',
+    lap: '第 {n} 圈',
+    mill: '磨',
+    scene: '景',
+    mute: '静音 (M)',
+    edge: '草原',
+    continue: '继续拉磨 · {name}',
+    or: '或者，换一头重新开始',
+    start: '开始拉磨',
+    freed: '曾走进草原',
+    next: '下一级　{tier}',
+    maxed: '已至极致',
+    cadence: '步调',
+    steady: '步调　稳',
+    tier: '{kind}　第{n}档',
+    again: '再活一次',
+    endingHint: 'A / D 或移动鼠标转向　·　空格 停步吃草',
+    power: '力',
+    speed: '速',
+    will: '倔',
+    laps: '圈',
+    jinOfFlour: '斤面粉',
+    mirages: '次望见草原',
+    minutes: '分钟',
+    date: '{y} · {m} · {d}',
+  },
+  ordinals: ['一', '二', '三', '四', '五'],
 };
+
+/** Fills {name} in a line of TEXT. */
+export const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{(\w+)\}/g, (all, k) => (k in vars ? String(vars[k]) : all));

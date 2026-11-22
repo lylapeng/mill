@@ -46,7 +46,7 @@ export class Director {
     if (!this.enabled || this.broken) return;
     this.wait -= dt;
     if (this.wait > 0) return;
-    this.wait = 0.5;
+    this.wait = 0.2;
     try {
       // the sound starts on the player's first tap; until then there is nowhere to play
       const out = this.app.sound.musicOut();
@@ -56,7 +56,13 @@ export class Director {
         this.app.sound.onCadence = (interval, steady) => this.current?.follow(interval, steady);
       }
       this.switchTo(this.fixed ?? this.pieceFor(), out);
-      if (this.current && this.app.screen === 'freedom') this.current.free();
+      if (this.current) {
+        if (this.app.screen === 'freedom') this.current.free();
+        const mood = this.app.screen === 'mill' && this.app.game
+          ? this.app.game.musicMood
+          : { mirage: 0, tug: 0, bird: 0, graze: 0, glide: 0, gallop: 0 };
+        this.current.setMood(mood);
+      }
     } catch (e) {
       this.fail(e);
     }

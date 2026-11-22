@@ -19,6 +19,16 @@ export type Voice =
   | 'kantele' | 'celesta' | 'glass' | 'frost' | 'bell' | 'flute' | 'cello' | 'pluck' | 'wood' | 'harp' | 'kalimba' | 'marimba';
 export type Bus = 'bed' | 'notes' | 'air';
 
+/** Live gameplay state that gently colours the mix without interrupting the piece. */
+export interface MusicMood {
+  mirage: number;
+  tug: number;
+  bird: number;
+  graze: number;
+  glide: number;
+  gallop: number;
+}
+
 /** `low`: a low drone note under the chord, heard only in phases that ask for it */
 export type Chord = { notes: number[]; low?: number };
 
@@ -159,6 +169,10 @@ export class Music {
   private pumpLp: BiquadFilterNode;
   /** the reverb's return, ducked with the bed (or the long tail fills the dips back in) */
   private wetPump: GainNode;
+  /** alternates 0 / 1 on each step so the pump sways gently like a two-beat walk */
+  private stepParity = 0;
+  /** live game state shaping filter brightness, headroom and shimmer */
+  private mood: MusicMood = { mirage: 0, tug: 0, bird: 0, graze: 0, glide: 0, gallop: 0 };
   /** recent note times, for checking the lock from the console */
   readonly log: number[] = [];
   /** notes played so far, by instrument (for measuring) */
@@ -181,6 +195,20 @@ export class Music {
       return { gain, lp };
     };
     this.buses = { bed: line(), notes: line(), air: line() };
+    // subtle warm tape-like echo on notes so lone plucks and chimes bloom into the yard
+    const echo = ctx.createDelay(1);
+    echo.delayTime.value = 0.42;
+    const echoTone = ctx.createBiquadFilter();
+    echoTone.type = 'lowpass';
+    echoTone.frequency.value = 1400;
+    const echoFb = ctx.createGain();
+    echoFb.gain.value = 0.28;
+    const echoWet = ctx.createGain();
+    echoWet.gain.value = 0.22;
+    link(this.buses.notes.gain, echo, echoTone, echoFb, echo);
+    link(echoTone, echoWet, this.out);
+    echoWet.connect(this.send);
+
     this.pumpGain = ctx.createGain();
     this.pumpLp = ctx.createBiquadFilter();
     this.pumpLp.type = 'lowpass';
@@ -305,32 +333,48 @@ export class Music {
     }
     this.lock += (steady - this.lock) * 0.2;
     this.lastStep = now;
+    this.stepParity ^= 1;
     this.pump(now);
   }
 
+  /** Feed live gameplay state so the mix responds to the mirage, birds, grazing and stride feel. */
+  setMood(next: MusicMood) {
+    this.mood = next;
+    const p = this.preset;
+    if (!p) return;
+    const now = this.ctx.currentTime;
+    // duck slightly when a perched bird sings, tighten reverb slightly during rope tug
+    const wet = p.reverb.wet * (1 - 0.35 * next.tug);
+    this.send.gain.setTargetAtTime(Math.max(0.15, wet), now, 0.35);
+    const noteCut = (p.notes.cutoff ?? 6000) * (1 + 0.25 * next.gallop + 0.2 * next.graze);
+    this.buses.notes.lp.frequency.setTargetAtTime(Math.min(18000, noteCut), now, 0.6);
+    const noteVol = p.notes.level * (1 - 0.25 * next.bird);
+    this.buses.notes.gain.gain.setTargetAtTime(noteVol, now, 0.5);
+  }
+
   /**
-   * Each step the bed dips and darkens for a moment, then swells back before the next step, like a
-   * synth pad side-chained to a kick: the music breathes with the stride, and the hoofbeat gets its
-   * room. Any step is heard at once; a steady stride breathes deeper. (The slow bloom alone took
-   * 20–30 s to open, and the user could not feel their steps in the music, 2026-11-12.)
+   * Each step the bed dips and darkens softly, then swells back before the next step. Alternating
+   * depth between left and right steps gives a gentle two-beat sway instead of an abrupt club pump,
+   * and the filter eases back smoothly with no hard jump.
    */
   private pump(now: number) {
     const p = this.preset;
     if (!p || p.bed.bloom === undefined) return;
-    const depth = 0.55 + 0.3 * this.lock;
-    const back = Math.min(0.9, this.period * 0.75);
+    const base = 0.24 + 0.18 * this.lock;
+    const depth = this.stepParity ? base : base * 0.62;
+    const back = Math.min(0.95, this.period * 0.8);
     for (const g of [this.pumpGain.gain, this.wetPump.gain]) {
       g.cancelScheduledValues(now);
       g.setValueAtTime(g.value, now);
-      g.linearRampToValueAtTime(1 - depth, now + 0.03);
-      g.setTargetAtTime(1, now + 0.03, back / 2);
+      g.linearRampToValueAtTime(1 - depth, now + 0.045);
+      g.setTargetAtTime(1, now + 0.045, back * 0.45);
     }
     const f = this.pumpLp.frequency;
     f.cancelScheduledValues(now);
-    f.setValueAtTime(Math.min(20000, Math.max(100, f.value)), now);
-    f.exponentialRampToValueAtTime(p.bed.cutoff * (0.6 - 0.25 * this.lock), now + 0.03);
-    f.exponentialRampToValueAtTime(p.bed.cutoff * 1.5, now + 0.03 + back);
-    f.setValueAtTime(20000, now + 0.04 + back);
+    f.setValueAtTime(Math.min(20000, Math.max(120, f.value)), now);
+    const dipHz = Math.max(180, p.bed.cutoff * (0.72 - 0.22 * this.lock));
+    f.exponentialRampToValueAtTime(dipHz, now + 0.045);
+    f.setTargetAtTime(20000, now + 0.05, Math.max(0.22, back * 0.55));
   }
 
   /** Take over another piece's grip on the stride, so a crossfade doesn't drop the beat. */
@@ -374,16 +418,25 @@ export class Music {
   /** open the bed as the stride settles, close it again when the player stops (see `bed.bloom`) */
   private bloom(p: Preset) {
     const closed = p.bed.bloom;
-    if (closed === undefined) return;
+    const m = this.mood;
+    const now = this.ctx.currentTime;
+    const birdDuck = 1 - 0.28 * m.bird;
+    if (closed === undefined) {
+      const target = p.bed.cutoff * (1 + 0.25 * m.mirage) * (1 - 0.32 * m.tug);
+      if (Math.abs(target - this.bloomAt) < Math.max(10, this.bloomAt * 0.03)) return;
+      this.bloomAt = target;
+      this.buses.bed.lp.frequency.setTargetAtTime(Math.max(220, target), now, 1.2);
+      this.buses.bed.gain.gain.setTargetAtTime(p.bed.level * birdDuck, now, 0.8);
+      return;
+    }
     // walking at all opens it part way within seconds; a steady stride opens it the rest of the way
     const walking = this.lastStep < 0 ? 0 : this.walking();
-    const open = this.following ? 0.4 * walking + 0.6 * this.locked() : 1;
-    const target = p.bed.cutoff * (closed + (1 - closed) * open);
-    if (Math.abs(target - this.bloomAt) < this.bloomAt * 0.03) return;
+    const open = this.following ? Math.min(1, Math.max(m.glide * 0.85, 0.4 * walking + 0.6 * this.locked())) : 1;
+    const target = p.bed.cutoff * (closed + (1 - closed) * open) * (1 + 0.28 * m.mirage) * (1 - 0.35 * m.tug);
+    if (Math.abs(target - this.bloomAt) < Math.max(10, this.bloomAt * 0.025)) return;
     this.bloomAt = target;
-    const now = this.ctx.currentTime;
-    this.buses.bed.lp.frequency.setTargetAtTime(target, now, 2);
-    this.buses.bed.gain.gain.setTargetAtTime(p.bed.level * (0.7 + 0.3 * open), now, 2);
+    this.buses.bed.lp.frequency.setTargetAtTime(Math.max(220, target), now, 1.4);
+    this.buses.bed.gain.gain.setTargetAtTime(p.bed.level * (0.7 + 0.3 * open) * birdDuck, now, 1.2);
   }
 
   /** move t onto the next predicted step, as often as the player is locked in */
@@ -413,8 +466,8 @@ export class Music {
     const p = this.preset;
     if (!p) return;
     const walking = this.walking();
-    // standing still thins the notes out; a steady stride fills them in a little
-    const pace = (0.35 + 0.65 * walking) * (1 + 0.6 * this.locked());
+    // standing still thins the notes out; a steady stride or grazing fills them in a little
+    const pace = (0.35 + 0.65 * walking) * (1 + 0.6 * this.locked()) * (1 + 0.35 * this.mood.graze);
     this.bloom(p);
     const now = this.ctx.currentTime;
     const stepping = this.stepping();
@@ -430,9 +483,23 @@ export class Music {
       }
       this.chordIdx = i;
       this.chord = p.chords[i];
-      for (const n of this.chord.notes) this.bedTone(this.nextChord, n, hold + p.bed.fade, p);
+      // stagger voices from bass upward and fan stereo width gently around a centred root
+      const tones = this.chord.notes.slice().sort((a, b) => a - b);
+      const maxStagger = Math.min(2.2, p.bed.fade * 0.45);
+      tones.forEach((n, idx) => {
+        const delay = idx === 0 ? 0 : Math.min(maxStagger, idx * rand(0.35, 0.72));
+        const pan = idx === 0 ? 0 : (idx % 2 === 1 ? -1 : 1) * Math.min(0.48, 0.18 + idx * 0.1);
+        this.bedTone(this.nextChord + delay, n, hold + p.bed.fade - delay * 0.5, p, 1, pan, idx === 0 && p.bed.tone === 'pad');
+      });
+      // quiet harmonic chime on the chord change so the ear feels the page turn
+      if (p.notes.voices.length && walking > 0.35 && this.mood.tug < 0.5) {
+        const lead = p.notes.voices[0];
+        const top = tones[tones.length - 1] + 12;
+        const pickNote = nearest(lead.pool, top);
+        this.strike(lead.voice, this.nextChord + 0.18, pickNote, lead.vel * 0.62, 2.4);
+      }
       const low = this.phaseAt(this.nextChord)?.low ?? 0;
-      if (this.chord.low !== undefined && low > 0) this.bedTone(this.nextChord, this.chord.low, hold + p.bed.fade, p, low);
+      if (this.chord.low !== undefined && low > 0) this.bedTone(this.nextChord, this.chord.low, hold + p.bed.fade, p, low, 0, false);
       this.nextChord += hold;
     }
     p.notes.voices.forEach((v, i) => {
@@ -477,10 +544,12 @@ export class Music {
         this.nextArp = t + step;
       }
     }
-    if (p.air.grains > 0) {
+    const grainRate = p.air.grains + (this.mood.mirage > 0.25 ? 0.55 * this.mood.mirage : 0);
+    if (grainRate > 0) {
+      const pool = p.air.grainPool.length ? p.air.grainPool : [86, 88, 90, 93, 95, 98];
       while (this.nextGrain < until) {
-        this.grain(this.nextGrain, pick(p.air.grainPool));
-        this.nextGrain += -Math.log(1 - Math.random()) / p.air.grains;
+        this.grain(this.nextGrain, pick(pool));
+        this.nextGrain += -Math.log(1 - Math.random()) / grainRate;
       }
     }
   }
@@ -952,11 +1021,11 @@ export class Music {
     this.vibrato(t, dur, 4.5, 7, detunes);
   }
 
-  /** A held bed tone: breathing (two detuned triangles and tuned noise) or softly bowed. */
-  private bedTone(t: number, note: number, dur: number, p: Preset, level = 1) {
+  /** A held bed tone: breathing (two detuned triangles and tuned noise), bowed, or an analogue pad. */
+  private bedTone(t: number, note: number, dur: number, p: Preset, level = 1, pan = rand(-0.4, 0.4), sub = false) {
     const ctx = this.ctx;
     const f = mtof(note);
-    const fade = p.bed.fade;
+    const fade = Math.min(p.bed.fade, dur * 0.45);
     const env = ctx.createGain();
     env.gain.setValueAtTime(0, t);
     env.gain.linearRampToValueAtTime(level, t + fade);
@@ -972,7 +1041,18 @@ export class Music {
     link(lfo, depth);
     this.mod(depth, swell.gain);
     link(swell, env);
-    this.panned(env, 'bed', rand(-0.4, 0.4));
+    this.panned(env, 'bed', pan);
+    if (sub && f * 0.5 >= 48) {
+      // warm sub-octave sine under the bass note for cinematic weight without muddying the stone grind
+      const subOsc = ctx.createOscillator();
+      subOsc.type = 'sine';
+      subOsc.frequency.value = f * 0.5;
+      const subGain = ctx.createGain();
+      subGain.gain.value = 0.18;
+      link(subOsc, subGain, env);
+      subOsc.start(t);
+      subOsc.stop(t + dur + 0.1);
+    }
     if (p.bed.tone === 'pad') {
       // An analogue pad in the manner of the Blade Runner soundtrack: three sawtooths a few cents
       // apart (thick and slowly beating), through a soft low-pass that opens as the chord swells in,

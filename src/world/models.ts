@@ -178,10 +178,13 @@ export class Rider {
     this.group.rotation.y = heading;
   }
 
-  /** `speed01` 0 stands, 1 walks briskly; `gallop` for running; `phase` is the gait (one step per π). */
-  update(dt: number, speed01: number, gallop = false, phase = 0) {
+  /** `speed01` 0 stands, 1 walks briskly; `gallop` for running; `phase` is the gait (one step per π); `eating` bends to graze. */
+  update(dt: number, speed01: number, gallop = false, phase = 0, eating = false) {
     const a = this.animal;
-    if (gallop) {
+    if (eating) {
+      a.play('Eating', 0.35);
+      a.pace = 1.05;
+    } else if (gallop) {
       a.play('Gallop', 0.25);
       a.pace = 1.1;
     } else if (speed01 > 0.08) {
@@ -195,10 +198,10 @@ export class Rider {
     a.update(dt);
 
     // the back rolls from side to side with each step and the head dips a little
-    this.swayAmount = THREE.MathUtils.damp(this.swayAmount, gallop ? 1.6 : speed01, 4, dt);
+    this.swayAmount = THREE.MathUtils.damp(this.swayAmount, eating ? 0.15 : gallop ? 1.6 : speed01, 4, dt);
     const k = this.swayAmount;
     this.sway.rotation.z = Math.sin(phase) * 0.045 * k;
-    this.sway.rotation.x = (Math.sin(phase * 2) * 0.03 - 0.01) * k;
+    this.sway.rotation.x = (Math.sin(phase * 2) * 0.03 - 0.01) * k + (eating ? 0.16 : 0);
     this.sway.rotation.y = Math.sin(phase) * 0.025 * k;
 
     // now and then an ear flicks back, on top of whatever the clip is doing

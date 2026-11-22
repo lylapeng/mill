@@ -66,6 +66,11 @@ export class BirdVisit {
   private paintWait = PAINT_GAP;
   /** calls still to come from the flock overhead, by seconds from now */
   private cues: { in: number; call: () => void }[] = [];
+  /** interaction while perched: rushing scares it off, slowing down lets it finish its song */
+  private rushTime = 0;
+  private calmTime = 0;
+  private gifted = false;
+  onLeave: ((result: 'gift' | 'scared' | 'plain', species: Species) => void) | null = null;
 
   constructor(private sound: Sound) {
     this.group.add(this.flock.group);
@@ -75,6 +80,11 @@ export class BirdVisit {
   /** one has come down to the mill, and it's worth turning the head for */
   get here() {
     return this.state !== 'away';
+  }
+
+  /** sitting on the beam right now */
+  get perched() {
+    return this.state === 'perched';
   }
 
   /** where the visitor is */
@@ -113,7 +123,7 @@ export class BirdVisit {
   }
 
   /** `yaw`: how far the head is turned. `busy`: something else needs the player's eyes, so don't come and don't linger */
-  update(dt: number, mill: Mill, stage: BirdStage, angle: number, yaw: number, busy: boolean) {
+  update(dt: number, mill: Mill, stage: BirdStage, angle: number, yaw: number, busy: boolean, speed01 = 0, calm = false) {
     if (RANK[stage] > RANK[this.stage]) {
       this.wait = Math.min(this.wait || Infinity, rnd(SOON));
       if (stage === 'perch' && !this.bird) this.prepare();
@@ -172,10 +182,28 @@ export class BirdVisit {
       this.steer(dt, u > 0.75 ? perchYaw : null);
       if (u >= 1) this.settle(perchYaw);
     } else if (this.state === 'perched') {
-      if (this.clock >= STAY[this.step][1] || (busy && this.brain.act === 'idle')) {
+      if (!busy) {
+        if (!calm && speed01 > 0.72) {
+          this.rushTime += dt;
+          if (this.rushTime >= 1.7) {
+            this.takeOff('scared');
+          }
+        } else {
+          this.rushTime = Math.max(0, this.rushTime - dt * 0.6);
+          if (speed01 < (calm ? 0.55 : 0.3)) {
+            this.calmTime += dt;
+            if (!this.gifted && this.calmTime >= 3.2) {
+              this.gifted = true;
+              this.brain.sing(1.6);
+              this.sound.birdCall(this.species, 'song', PERCH_CALL * 1.05);
+            }
+          }
+        }
+      }
+      if (this.state === 'perched' && (this.clock >= STAY[this.step][1] || (busy && this.brain.act === 'idle'))) {
         this.step = busy ? STAY.length : this.step + 1;
         this.clock = 0;
-        if (this.step >= STAY.length) this.takeOff();
+        if (this.step >= STAY.length) this.takeOff(this.gifted ? 'gift' : 'plain');
         else {
           this.brain.start(STAY[this.step][0]);
           this.brain.dur = STAY[this.step][1];
@@ -225,21 +253,26 @@ export class BirdVisit {
     this.state = 'perched';
     this.clock = 0;
     this.step = 0;
+    this.rushTime = 0;
+    this.calmTime = 0;
+    this.gifted = false;
     this.yaw = yaw;
     const b = this.brain;
     b.x = b.y = b.z = 0;
     b.home = { x: 0, y: 0, z: 0 };
     b.start('idle');
     b.dur = STAY[0][1];
+    b.sing(1.5);
     this.sound.birdCall(this.species, 'song', PERCH_CALL);
   }
 
-  private takeOff() {
+  private takeOff(result: 'gift' | 'scared' | 'plain' = 'plain') {
     this.state = 'out';
     this.clock = 0;
     this.from.copy(this.group.position);
     this.brain.start('fly');
     this.brain.dur = FLY_OUT * 2;
-    this.sound.birdCall(this.species, 'call', PERCH_CALL * 0.8);
+    this.sound.birdCall(this.species, 'call', PERCH_CALL * (result === 'scared' ? 1 : 0.8));
+    this.onLeave?.(result, this.species);
   }
 }

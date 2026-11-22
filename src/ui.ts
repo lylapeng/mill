@@ -1,4 +1,4 @@
-import { ANIMALS, LEVELS_PER_TIER, TEXT, type AnimalId } from './config';
+import { ANIMALS, LEVELS_PER_TIER, TEXT, fill, type AnimalId } from './config';
 import { ORDINAL, formatJin, type EndingOptions, type GameUi, type Mask, type TitleOptions, type UpgradeInfo } from './ui-api';
 import { damp } from './util';
 
@@ -35,8 +35,8 @@ function maskUrl(m: Mask) {
 
 function stats(s: { power: number; speed: number; will?: number }) {
   const row = h('div', 'animal-stats');
-  const rows: [string, number][] = [['力', s.power], ['速', s.speed]];
-  if (s.will) rows.push(['倔', s.will]);
+  const rows: [string, number][] = [[TEXT.ui.power, s.power], [TEXT.ui.speed, s.speed]];
+  if (s.will) rows.push([TEXT.ui.will, s.will]);
   for (const [label, n] of rows) {
     const cell = h('span', 'stat', label);
     const pips = h('span', 'pips');
@@ -70,15 +70,19 @@ export class Ui implements GameUi {
   private hoofR = h('div', 'hoof');
   private cadenceBar = h('div', 'cadence-fill');
   private cadenceLabel = h('div', 'cadence-label');
+  private cueEl = h('div', 'cue-line');
   private cards: Record<'mill' | 'scene', Card>;
   private notices = h('div', 'notices');
   private promptEl = h('div', 'prompt');
+  private ropeEl = h('div', 'rope-ui');
+  private ropeWearBar = h('div', 'rope-wear');
+  private ropeStrainBar = h('div', 'rope-strain');
   private hintL = h('div', 'edge-hint left');
   private hintR = h('div', 'edge-hint right');
   private flashEl = h('div', 'flash');
   private ending = h('section', 'ending hidden');
   private muteBtn = h('button', 'mute');
-  private last = { flour: '', laps: -1, up: '' };
+  private last = { flour: '', laps: -1, up: '', cue: '' };
   private shownFlour = -1;
   private statsAt = 0;
   private queue: Notice[] = [];
@@ -93,10 +97,10 @@ export class Ui implements GameUi {
 
     // HUD
     const stats = h('div', 'stats');
-    const flourUnit = h('span', 'unit', '斤');
+    const flourUnit = h('span', 'unit', TEXT.ui.jin);
     const flourRow = h('div', 'flour-row');
     flourRow.append(this.flourEl, flourUnit, this.gainEl);
-    stats.append(h('div', 'flour-label', '面粉'), flourRow, this.lapsEl);
+    stats.append(h('div', 'flour-label', TEXT.ui.flour), flourRow, this.lapsEl);
 
     const make = (kind: 'mill' | 'scene', label: string, key: string): Card => {
       const el = h('button', 'card');
@@ -121,7 +125,7 @@ export class Ui implements GameUi {
       el.addEventListener('pointerdown', (e) => e.stopPropagation());
       return { el, name, pips, level, next, cost, bar };
     };
-    this.cards = { mill: make('mill', '磨', '1'), scene: make('scene', '景', '2') };
+    this.cards = { mill: make('mill', TEXT.ui.mill, '1'), scene: make('scene', TEXT.ui.scene, '2') };
     const upgrades = h('div', 'upgrades');
     upgrades.append(this.cards.mill.el, this.cards.scene.el);
 
@@ -135,7 +139,7 @@ export class Ui implements GameUi {
     const cadence = h('div', 'cadence');
     cadence.append(this.cadenceBar, h('i', 'cadence-mark'));
     const cadenceWrap = h('div', 'cadence-wrap');
-    cadenceWrap.append(this.cadenceLabel, cadence);
+    cadenceWrap.append(this.cueEl, this.cadenceLabel, cadence);
     steps.append(foot(this.hoofL, 'A'), cadenceWrap, foot(this.hoofR, 'D'));
     this.cadence(0);
 
@@ -144,14 +148,18 @@ export class Ui implements GameUi {
       this.onMute();
     });
     this.muteBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-    this.muteBtn.title = '静音 (M)';
+    this.muteBtn.title = TEXT.ui.mute;
     this.setMuted(false);
 
     for (const el of [this.hintL, this.hintR]) {
       const mark = svg(CHEVRON, 'edge-mark');
-      mark.prepend(h('span', '', '草原'));
+      mark.prepend(h('span', '', TEXT.ui.edge));
       el.append(mark);
     }
+
+    const ropeTrack = h('div', 'rope-track');
+    ropeTrack.append(this.ropeWearBar, this.ropeStrainBar);
+    this.ropeEl.append(h('div', 'rope-label', TEXT.ropeAction), ropeTrack);
 
     this.promptEl.append(h('div', 'prompt-q', TEXT.miragePrompt), h('div', 'prompt-a', TEXT.mirageAction));
     // without a keyboard, the prompt itself is the way to run
@@ -161,7 +169,7 @@ export class Ui implements GameUi {
     });
     this.promptEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.hud.append(h('div', 'scrim'), this.hintL, this.hintR, stats, upgrades, steps, this.muteBtn);
-    this.root.append(this.hud, this.notices, this.promptEl, this.title, this.ending, this.flashEl);
+    this.root.append(this.hud, this.notices, this.promptEl, this.ropeEl, this.title, this.ending, this.flashEl);
   }
 
   // ── title ────────────────────────────────────────────────────────────
@@ -175,9 +183,9 @@ export class Ui implements GameUi {
 
     const bottom = h('div', 'title-bottom');
     if (opts.current) {
-      const cont = h('button', 'pill continue', `继续拉磨 · ${ANIMALS[opts.current].name}`);
+      const cont = h('button', 'pill continue', fill(TEXT.ui.continue, { name: ANIMALS[opts.current].name }));
       cont.addEventListener('click', opts.onContinue);
-      bottom.append(cont, h('p', 'or', '或者，换一头重新开始'));
+      bottom.append(cont, h('p', 'or', TEXT.ui.or));
     }
 
     // three silhouettes; picking one reveals what it's like and a button to begin
@@ -188,7 +196,7 @@ export class Ui implements GameUi {
       for (const p of portraits) p.classList.toggle('picked', p === el);
       herd.classList.add('choosing');
       const a = ANIMALS[id];
-      const start = h('button', 'pill start', '开始拉磨');
+      const start = h('button', 'pill start', TEXT.ui.start);
       start.addEventListener('click', () => opts.onPick(id));
       detail.replaceChildren(h('p', 'detail-blurb', a.blurb), stats(a.stats), start);
       detail.classList.remove('in');
@@ -202,7 +210,7 @@ export class Ui implements GameUi {
       const shade = h('span', 'sil-shade');
       shade.append(sil);
       el.append(shade, h('span', 'portrait-name', a.name));
-      if (opts.freed.includes(a.id)) el.append(h('span', 'portrait-free', '曾走进草原'));
+      if (opts.freed.includes(a.id)) el.append(h('span', 'portrait-free', TEXT.ui.freed));
       else if (opts.fresh === a.id) el.append(h('span', 'portrait-free', TEXT.freshNote));
       el.addEventListener('click', () => pick(a.id, el));
       portraits.push(el);
@@ -242,7 +250,7 @@ export class Ui implements GameUi {
     }
     if (laps !== this.last.laps) {
       this.last.laps = laps;
-      this.lapsEl.textContent = `第 ${laps + 1} 圈`;
+      this.lapsEl.textContent = fill(TEXT.ui.lap, { n: laps + 1 });
     }
   }
 
@@ -273,9 +281,9 @@ export class Ui implements GameUi {
       c.name.textContent = info.name;
       c.level.textContent = `Lv ${info.level}`;
       c.pips.forEach((p, i) => p.classList.toggle('on', maxed || i <= info.step));
-      c.next.textContent = info.nextTier ? `下一级　${info.nextTier}` : '';
+      c.next.textContent = info.nextTier ? fill(TEXT.ui.next, { tier: info.nextTier }) : '';
       c.next.classList.toggle('hidden', !info.nextTier);
-      c.cost.textContent = maxed ? '已至极致' : `${formatJin(info.cost!)} 斤`;
+      c.cost.textContent = maxed ? TEXT.ui.maxed : fill(TEXT.ui.amount, { n: formatJin(info.cost!) });
       c.el.classList.toggle('maxed', maxed);
     }
   }
@@ -291,7 +299,7 @@ export class Ui implements GameUi {
   cadence(v: number) {
     const steady = v > 0.75;
     this.cadenceBar.style.transform = `scaleX(${v.toFixed(3)})`;
-    this.cadenceLabel.textContent = steady ? '步调　稳' : '步调';
+    this.cadenceLabel.textContent = steady ? TEXT.ui.steady : TEXT.ui.cadence;
     this.cadenceLabel.classList.toggle('steady', steady);
     this.cadenceBar.classList.toggle('steady', steady);
   }
@@ -324,7 +332,7 @@ export class Ui implements GameUi {
 
   /** A new tier gets its own moment: its name, large, and one line beneath. */
   tier(kind: 'mill' | 'scene', tier: number, name: string, line: string) {
-    this.enqueue({ kind: 'tier', label: `${kind === 'mill' ? '磨' : '景'}　第${ORDINAL[tier]}档`, name, line });
+    this.enqueue({ kind: 'tier', label: fill(TEXT.ui.tier, { kind: kind === 'mill' ? TEXT.ui.mill : TEXT.ui.scene, n: ORDINAL[tier] }), name, line });
   }
 
   private enqueue(n: Notice) {
@@ -363,6 +371,20 @@ export class Ui implements GameUi {
     this.promptEl.classList.toggle('in', v);
   }
 
+  rope(active: boolean, strain: number, wear: number) {
+    this.ropeEl.classList.toggle('in', active);
+    this.ropeEl.classList.toggle('hot', strain >= 0.72);
+    this.ropeWearBar.style.transform = `scaleX(${Math.max(0, Math.min(1, wear)).toFixed(3)})`;
+    this.ropeStrainBar.style.transform = `scaleX(${Math.max(0, Math.min(1, strain)).toFixed(3)})`;
+  }
+
+  cue(text: string) {
+    if (text === this.last.cue) return;
+    this.last.cue = text;
+    if (text) this.cueEl.textContent = text;
+    this.cueEl.classList.toggle('in', text.length > 0);
+  }
+
   /** A soft glow at the screen edge on the side the mirage is (side 0 hides it). */
   mirageHint(side: -1 | 0 | 1, strength: number) {
     this.hintL.style.opacity = side < 0 ? strength.toFixed(3) : '0';
@@ -398,12 +420,12 @@ export class Ui implements GameUi {
     keepsake.append(
       h('div', 'keepsake-name', ANIMALS[opts.animal].name),
       grid,
-      h('div', 'keepsake-date', `${d.getFullYear()} · ${d.getMonth() + 1} · ${d.getDate()}`),
+      h('div', 'keepsake-date', fill(TEXT.ui.date, { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() })),
     );
 
-    const again = at(h('button', 'pill again', '再活一次'), 13);
+    const again = at(h('button', 'pill again', TEXT.ui.again), 13);
     again.addEventListener('click', opts.onAgain);
-    const hint = at(h('p', 'ending-hint', 'A / D 或移动鼠标，随便跑'), 13);
+    const hint = at(h('p', 'ending-hint', TEXT.ui.endingHint), 13);
     this.ending.append(lines, keepsake, again, hint);
   }
 

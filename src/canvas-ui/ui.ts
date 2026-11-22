@@ -106,6 +106,11 @@ export class CanvasUi implements GameUi {
   private nextNoticeAt = NEVER;
 
   private promptFade = new Fade(0.8);
+  private ropeFade = new Fade(0.28);
+  private ropeStrain = 0;
+  private ropeWear = 0;
+  private cueFade = new Fade(0.45);
+  private cueText = '';
   private hintL = new Fade(1.2);
   private hintR = new Fade(1.2);
   private flashFade = new Fade(1);
@@ -273,6 +278,25 @@ export class CanvasUi implements GameUi {
     this.promptFade.set(v ? 1 : 0);
   }
 
+  rope(active: boolean, strain: number, wear: number) {
+    this.ropeFade.set(active ? 1 : 0);
+    const s = Math.max(0, Math.min(1, strain));
+    const w = Math.max(0, Math.min(1, wear));
+    if (Math.abs(s - this.ropeStrain) > 0.005 || Math.abs(w - this.ropeWear) > 0.005) this.dirty = true;
+    this.ropeStrain = s;
+    this.ropeWear = w;
+  }
+
+  cue(text: string) {
+    if (text) {
+      if (text !== this.cueText) this.dirty = true;
+      this.cueText = text;
+      this.cueFade.set(1);
+    } else {
+      this.cueFade.set(0);
+    }
+  }
+
   mirageHint(side: -1 | 0 | 1, strength: number) {
     this.hintL.set(side < 0 ? strength : 0);
     this.hintR.set(side > 0 ? strength : 0);
@@ -301,7 +325,7 @@ export class CanvasUi implements GameUi {
     this.t += dt;
     const t = this.t;
     let moving = false;
-    for (const f of [this.loading, this.title, this.hud, this.promptFade, this.hintL, this.hintR, this.flashFade]) moving = f.step(dt) || moving;
+    for (const f of [this.loading, this.title, this.hud, this.promptFade, this.ropeFade, this.cueFade, this.hintL, this.hintR, this.flashFade]) moving = f.step(dt) || moving;
 
     // flour: earning is already smooth; spending counts down instead of jumping
     if (this.shownFlour < 0 || this.flour >= this.shownFlour) this.shownFlour = this.flour;
@@ -330,6 +354,7 @@ export class CanvasUi implements GameUi {
       (!!this.titleOpts?.fresh && recent(this.titleAt, 3.4)) ||
       // breathing and drifting things
       this.promptFade.value > 0 ||
+      this.ropeFade.value > 0 ||
       this.hintL.value > 0 ||
       this.hintR.value > 0 ||
       (this.ending !== null && recent(this.endingAt, 17)) ||
@@ -357,6 +382,7 @@ export class CanvasUi implements GameUi {
     if (this.hud.value > 0) this.paintHud();
     if (this.notices.length) this.paintNotices();
     if (this.promptFade.value > 0) this.paintPrompt();
+    if (this.ropeFade.value > 0) this.paintRope();
     if (this.titleOpts && this.title.value > 0) this.paintTitle();
     if (this.ending) this.paintEnding();
     if (this.flashFade.value > 0) {
@@ -883,6 +909,15 @@ export class CanvasUi implements GameUi {
     // cadence: a thin bar that turns gold once the rhythm is steady
     const bx = mid - bw / 2;
     const steady = this.cadenceTarget > 0.75;
+    if (this.cueFade.value > 0 && this.cueText) {
+      const style = { size: 13, track: TRACK_S, color: GOLD, align: 'center' as const };
+      const half = this.p.measure(this.cueText, style) / 2;
+      const cx = Math.max(this.safe.left + this.pad + half, Math.min(w - this.safe.right - this.pad - half, mid));
+      const base = ctx.globalAlpha;
+      ctx.globalAlpha = base * easeInOut(this.cueFade.value) * 0.92;
+      this.text(this.cueText, cx, by - 38 + (1 - easeInOut(this.cueFade.value)) * 4, style);
+      ctx.globalAlpha = base;
+    }
     this.text(steady ? '步调　稳' : '步调', mid, by - 16, { size: 12, track: TRACK_L, color: steady ? GOLD : INK_3, align: 'center' });
     this.p.roundRect(bx, by - 1.5, bw, 3, 1.5);
     ctx.fillStyle = 'rgba(251, 246, 236, 0.16)';
@@ -998,6 +1033,39 @@ export class CanvasUi implements GameUi {
       by = f.cy - f.r - 16 - 16 - 44;
     }
     this.pill(TEXT.touchMirageAction, bx, by, this.promptFade.target > 0 ? () => this.onDash() : null, GOLD, GOLD_SOFT);
+    ctx.globalAlpha = 1;
+  }
+
+  private paintRope() {
+    const { ctx, w, h } = this;
+    const k = easeInOut(this.ropeFade.value);
+    ctx.globalAlpha = k;
+    const y = (this.portrait ? this.noticeY || h * 0.4 : h * 0.22) + (1 - k) * 8;
+    const label = this.hand === 'both' ? TEXT.touchRopeAction : TEXT.oneHandRopeAction;
+    this.text(label, w / 2, y, { size: 15, track: TRACK_L, color: GOLD, align: 'center' });
+
+    const bw = Math.min(220, w - 80);
+    const bx = w / 2 - bw / 2;
+    const by = y + 24;
+    this.p.roundRect(bx, by, bw, 4, 2);
+    ctx.fillStyle = 'rgba(251, 246, 236, 0.16)';
+    ctx.fill();
+    if (this.ropeWear > 0.005) {
+      this.p.roundRect(bx, by, bw * this.ropeWear, 4, 2);
+      ctx.fillStyle = 'rgba(243, 215, 154, 0.34)';
+      ctx.fill();
+    }
+    if (this.ropeStrain > 0.005) {
+      ctx.save();
+      if (this.ropeStrain >= 0.72) {
+        ctx.shadowColor = 'rgba(243, 215, 154, 0.85)';
+        ctx.shadowBlur = 10;
+      }
+      this.p.roundRect(bx, by, bw * this.ropeStrain, 4, 2);
+      ctx.fillStyle = GOLD;
+      ctx.fill();
+      ctx.restore();
+    }
     ctx.globalAlpha = 1;
   }
 

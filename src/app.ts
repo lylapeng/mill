@@ -9,7 +9,7 @@ import { MillGame } from './game';
 import type { Input } from './input';
 import { loadMeta, loadRun, newRun, saveMeta, saveRun, type RunState } from './save';
 import { formatJin, type GameUi, type LockedAnimal } from './ui-api';
-import { ANIMALS, BASE_ANIMALS, tierOf, type AnimalId } from './config';
+import { ANIMALS, BASE_ANIMALS, TEXT, tierOf, type AnimalId } from './config';
 import './world/flat-normals';
 import { Yard } from './world/yard';
 import { hasModel, silhouettes } from './world/models';
@@ -72,6 +72,10 @@ export class App {
 
     input.on((intent) => {
       if (intent === 'mute') return this.toggleMute();
+      if (this.mode === 'freedom') {
+        if (intent === 'dash' || intent === 'tap') this.freedom?.toggleRest();
+        return;
+      }
       const game = this.game;
       if (this.mode !== 'mill' || !game) return;
       if (intent === 'stepLeft') game.step('L');
@@ -161,7 +165,7 @@ export class App {
     saveMeta(this.meta);
     saveRun(null);
     // the screen is white now; swap worlds underneath
-    this.freedom ??= new Freedom(this.input);
+    this.freedom ??= new Freedom(this.input, this.sound);
     this.freedom.start(run.animal, this.meta.freed.slice(0, -1));
     this.resize(this.size.w, this.size.h, this.size.pr);
     this.game?.dispose();
@@ -175,10 +179,10 @@ export class App {
     this.ui.showEnding({
       animal: run.animal,
       stats: [
-        { value: String(run.laps), label: '圈' },
-        { value: formatJin(run.flour), label: '斤面粉' },
-        { value: String(run.mirageSeen), label: '次望见草原' },
-        { value: String(Math.max(1, Math.round(run.playTime / 60))), label: '分钟' },
+        { value: String(run.laps), label: TEXT.ui.laps },
+        { value: formatJin(run.flour), label: TEXT.ui.jinOfFlour },
+        { value: String(run.mirageSeen), label: TEXT.ui.mirages },
+        { value: String(Math.max(1, Math.round(run.playTime / 60))), label: TEXT.ui.minutes },
       ],
       onAgain: () => {
         this.ui.flash(true, 1.2);

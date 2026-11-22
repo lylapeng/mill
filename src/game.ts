@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {
   ANIMALS, ECONOMY, LEVELS_PER_TIER, MAX_LEVEL, MILL_TIERS, MIRAGE, RHYTHM, SCENE_TIERS, TEXT, WALK_RADIUS,
   WINTER_SCENE_LINES, WINTER_SCENE_TIERS,
-  BIRD, birdStage, freedomChance, millCost, sceneCost, tierOf, yieldPerLap, type AnimalDef,
+  BIRD, birdStage, fill, freedomChance, millCost, sceneCost, tierOf, yieldPerLap, type AnimalDef,
 } from './config';
 import type { Sound } from './audio';
 import type { Input } from './input';
@@ -11,6 +11,7 @@ import { saveRun, type RunState } from './save';
 import type { GameUi, UpgradeInfo } from './ui-api';
 import { BirdVisit } from './world/bird/visit';
 import { Rider } from './world/models';
+import { PathTuft } from './world/tuft';
 import type { Yard } from './world/yard';
 import { clamp, damp, fitFov, smoothstep } from './util';
 import { winter } from './season';
@@ -23,16 +24,23 @@ const sceneTiers = () => (winter() ? WINTER_SCENE_TIERS : SCENE_TIERS);
 type MirageState = 'locked' | 'waiting' | 'showing';
 
 interface Dash {
+  phase: 'out' | 'tug' | 'back' | 'free';
   t: number;
-  success: boolean;
   dir: THREE.Vector3;
   from: THREE.Vector3;
-  tightened: boolean;
+  strain: number;
+  peakStrain: number;
+  pulls: number;
+  lastPullSide: 'L' | 'R' | null;
+  lastPullAt: number;
+  wearBefore: number;
+  wearAfter: number;
 }
 
-const DASH_OUT = 1.25;
-const DASH_BACK = 3.3;
-const DASH_FREE = 2.8;
+const DASH_OUT = 0.95;
+const DASH_TUG = 2.6;
+const DASH_BACK = 1.9;
+const DASH_FREE = 1.65;
 const ROPE = 2.6;
 /** resting head turn: the edge of the mill is just in view */
 const HEAD_YAW = 0.3;
@@ -40,11 +48,15 @@ const HEAD_YAW = 0.3;
 const MILL_YAW = 1.3;
 /** as far round as the head goes to watch a bird on the beam */
 const BIRD_YAW = 1.9;
+const TUFT_UNLOCK_SCENE = 2;
+
+const angleDiff = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
 export class MillGame {
   readonly animal: AnimalDef;
   private rider: Rider;
   readonly bird: BirdVisit;
+  private tuft = new PathTuft();
   private speed = 0;
   private combo = 0;
   private lastSide: 'L' | 'R' | null = null;
@@ -67,6 +79,21 @@ export class MillGame {
   private saveTimer = 5;
   private done = false;
 
+  /** path grass tuft & grazing state */
+  private tuftTimer = 26;
+  private tuftSpawnAngle = 0;
+  private tuftStopT = 0;
+  private grazeT = 0;
+  private grazeBuff = 0;
+  /** bird interaction state */
+  private birdScaredTipped = false;
+  /** animal-specific feel state */
+  private horseGallop = false;
+  private donkeyTimer = 30;
+  private donkeyStubborn = 0;
+  private donkeyWait = 0;
+  private stubbornCharge = 0;
+
   private tmpLook = new THREE.Vector3();
   private tmpPos = new THREE.Vector3();
 
@@ -82,7 +109,22 @@ export class MillGame {
     this.rider = new Rider(run.animal);
     yard.scene.add(this.rider.group);
     this.bird = new BirdVisit(this.sound);
+    this.bird.onLeave = (result, sp) => {
+      if (result === 'scared') {
+        if (!this.birdScaredTipped) {
+          this.birdScaredTipped = true;
+          this.ui.toast(TEXT.birdScared, 3);
+        }
+      } else if (result === 'gift') {
+        this.run.birdGifts = (this.run.birdGifts ?? 0) + 1;
+        if (this.mirageState === 'waiting') this.mirageTimer = Math.max(4, this.mirageTimer - 18);
+        const name = TEXT.birdNames[sp] ?? '小鸟';
+        this.ui.toast(fill(TEXT.birdSang, { bird: name }), 3.6);
+        saveRun(this.run);
+      }
+    };
     yard.scene.add(this.bird.group);
+    yard.scene.add(this.tuft.group);
     yard.setMillLevel(run.millLevel, true);
     yard.setSceneLevel(run.sceneLevel, true);
     if (run.sceneLevel >= MIRAGE.unlockSceneLevel) this.unlockMirage();
@@ -94,20 +136,31 @@ export class MillGame {
   dispose() {
     this.rider.dispose();
     this.yard.scene.remove(this.bird.group);
+    this.yard.scene.remove(this.tuft.group);
     this.yard.mirage.opacity = 0;
     this.ui.prompt(false);
+    this.ui.rope(false, 0, 0);
+    this.ui.cue('');
     this.ui.mirageHint(0, 0);
   }
 
   // ── input ────────────────────────────────────────────────────────────
 
   step(side: 'L' | 'R') {
-    if (this.dash || this.done) return;
+    if (this.done) return;
+    if (this.dash) {
+      if (this.dash.phase === 'tug') this.tugPull(side);
+      return;
+    }
+    // stepping interrupts grazing immediately so the controls stay responsive
+    if (this.grazeT > 0) this.grazeT = 0;
+
     const now = platform.now();
     const interval = now - this.lastStepAt;
     if (side === this.lastSide && interval < 0.6) {
       this.speed *= RHYTHM.stumbleKeep;
       this.combo = 0;
+      this.horseGallop = false;
       this.lastInterval = 0;
       this.lastStepAt = now;
       this.shake = 0.5;
@@ -116,32 +169,98 @@ export class MillGame {
       this.ui.stumble();
       return;
     }
+    // horse gallop narrows the rhythm window slightly; grazing widens it
+    const tol = (this.horseGallop ? 0.24 : RHYTHM.tolerance) + (this.grazeBuff > 0 ? 0.08 : 0);
     if (interval > RHYTHM.maxInterval) this.combo = 0;
-    else if (this.lastInterval > 0 && Math.abs(interval - this.lastInterval) / this.lastInterval < RHYTHM.tolerance)
+    else if (this.lastInterval > 0 && Math.abs(interval - this.lastInterval) / this.lastInterval < tol)
       this.combo = Math.min(RHYTHM.maxCombo, this.combo + 1);
     else this.combo = Math.max(0, this.combo - 2);
     this.lastInterval = interval < RHYTHM.maxInterval ? interval : 0;
     this.lastStepAt = now;
     this.lastSide = side;
 
-    const power = this.animal.stepPower * (1 + this.combo * RHYTHM.bonusPerCombo);
+    this.horseGallop = this.animal.id === 'horse' && this.combo >= 10 && this.lastInterval > 0 && this.lastInterval < 0.48;
+    const grazeMult = this.grazeBuff > 0 ? 1.12 : 1;
+    // pushing the donkey while it is looking out slows it a bit, without stumbling
+    const stubbornMult = this.donkeyStubborn > 0 ? 0.55 : 1;
+    const power = this.animal.stepPower * (1 + this.combo * RHYTHM.bonusPerCombo) * grazeMult * stubbornMult;
     this.speed = Math.min(this.maxSpeed(), this.speed + power);
     this.bob = 1;
-    this.sound.step(this.animal.id === 'ox' ? 1 : this.animal.id === 'horse' ? 0.75 : 0.6);
+    this.sound.step(this.animal.id === 'ox' ? 1 : this.animal.id === 'horse' ? 0.75 : 0.6, tierOf(this.run.millLevel));
     this.sound.cadence(interval, this.combo / RHYTHM.maxCombo);
     this.ui.step(side, this.combo / RHYTHM.maxCombo);
   }
 
   dashIntent() {
-    if (this.dash || this.done || !this.promptShown) return;
-    const success = Math.random() < freedomChance(this.run.sceneLevel, this.run.mirageFails, this.animal);
+    if (this.done) return;
+    if (this.dash) {
+      if (this.dash.phase === 'tug') this.tugPull(this.dash.lastPullSide === 'L' ? 'R' : 'L');
+      return;
+    }
+    if (!this.promptShown) return;
     const cam = this.yard.camera;
     const dir = this.yard.mirage.group.position.clone().sub(cam.position).setY(0).normalize();
-    this.dash = { t: 0, success, dir, from: cam.position.clone(), tightened: false };
+    const wear = clamp(this.run.ropeWear ?? 0);
+    this.dash = {
+      phase: 'out',
+      t: 0,
+      dir,
+      from: cam.position.clone(),
+      strain: 0,
+      peakStrain: 0,
+      pulls: 0,
+      lastPullSide: null,
+      lastPullAt: 0,
+      wearBefore: wear,
+      wearAfter: wear,
+    };
+    this.grazeT = 0;
+    this.donkeyStubborn = 0;
     this.ui.prompt(false);
+    this.ui.cue('');
     this.ui.mirageHint(0, 0);
     this.promptShown = false;
     this.sound.step(1.2);
+  }
+
+  private tugPull(side: 'L' | 'R') {
+    const d = this.dash;
+    if (!d || d.phase !== 'tug') return;
+    const now = platform.now();
+    if (now - d.lastPullAt < 0.08) return;
+    const alternating = d.lastPullSide === null || d.lastPullSide !== side;
+    const bonus = 1 + this.stubbornCharge * 0.12 + (this.grazeBuff > 0 ? 0.1 : 0);
+    const gain = (alternating ? 0.14 : 0.07) * bonus;
+    d.strain = clamp(d.strain + gain);
+    d.peakStrain = Math.max(d.peakStrain, d.strain);
+    d.pulls++;
+    d.lastPullSide = side;
+    d.lastPullAt = now;
+    this.shake = Math.max(this.shake, 0.35 + d.strain * 0.45);
+    this.sound.ropeStrain(d.strain);
+    this.ui.step(side, d.strain);
+    // if the rope is already worn to the edge and the player pulls hard, snap immediately
+    if (d.wearBefore + this.tugWearGain(d.peakStrain) >= 1 && d.strain >= 0.45) {
+      this.run.ropeWear = 1;
+      this.stubbornCharge = 0;
+      this.enterFreeDash(d);
+    }
+  }
+
+  private tugWearGain(peakStrain: number) {
+    const sceneBonus = 0.0025 * Math.max(0, this.run.sceneLevel - MIRAGE.unlockSceneLevel);
+    const donkeyBonus = this.animal.id === 'donkey' ? 0.012 : 0;
+    const chargeBonus = this.stubbornCharge * 0.015;
+    return 0.032 + sceneBonus + 0.045 * peakStrain + donkeyBonus + chargeBonus;
+  }
+
+  private enterFreeDash(d: Dash) {
+    d.phase = 'free';
+    d.t = 0;
+    this.ui.rope(false, 0, 1);
+    this.sound.snap();
+    this.ui.toast(TEXT.snap, 2.2);
+    this.ui.flash(true, DASH_FREE);
   }
 
   upgrade(kind: 'mill' | 'scene') {
@@ -181,7 +300,8 @@ export class MillGame {
     return (
       this.animal.maxSpeed *
       (1 + ECONOMY.speedPerMillLevel * (this.run.millLevel - 1)) *
-      (1 + this.combo * 0.01)
+      (1 + this.combo * 0.01) *
+      (this.horseGallop ? 1.24 : 1)
     );
   }
 
@@ -193,31 +313,45 @@ export class MillGame {
 
   private mirageInterval() {
     const base = MIRAGE.baseInterval - MIRAGE.intervalPerSceneLevel * (this.run.sceneLevel - MIRAGE.unlockSceneLevel);
-    return Math.max(MIRAGE.minInterval, base) * (0.8 + Math.random() * 0.4);
+    const stagMult = this.animal.id === 'stag' ? 0.85 : 1;
+    return Math.max(MIRAGE.minInterval, base) * stagMult * (0.8 + Math.random() * 0.4);
   }
 
   private clarity() {
-    return 0.12 + 0.88 * clamp(this.run.mirageFails / MIRAGE.guaranteeAfterFails);
+    const wear = clamp(this.run.ropeWear ?? 0);
+    const failRatio = this.run.mirageFails / MIRAGE.guaranteeAfterFails;
+    const gift = (this.run.birdGifts ?? 0) * 0.04 + (this.grazeBuff > 0 ? 0.08 : 0);
+    return 0.12 + 0.88 * clamp(Math.max(wear, failRatio) + gift);
   }
 
   update(dt: number, time: number) {
     if (this.done) return;
     this.run.playTime += dt;
+    if (this.grazeBuff > 0) this.grazeBuff = Math.max(0, this.grazeBuff - dt);
 
     if (this.dash) this.updateDash(dt);
     else this.walk(dt);
     if (this.done) return;
 
     this.updateMirage(dt);
-    this.rider.update(dt, clamp(this.speed / this.animal.maxSpeed), this.dash !== null, this.walkPhase);
+    this.updateTuft(dt, time);
+    this.updateDonkey(dt);
+    this.updateCue();
+
+    const speed01 = clamp(this.speed / this.animal.maxSpeed);
+    const galloping = this.dash !== null || this.horseGallop;
+    this.rider.update(dt, speed01, galloping, this.walkPhase, this.grazeT > 0);
     this.yard.mill.update(dt, time, this.run.angle);
     this.bird.update(
       dt, this.yard.mill, birdStage(this.run.sceneLevel, this.run.millLevel), this.run.angle, this.yaw,
       this.dash !== null || this.mirageState === 'showing',
+      speed01,
+      this.animal.id === 'stag',
     );
     this.sound.ambience(
-      clamp(this.speed / this.animal.maxSpeed), Math.min(4, (this.run.sceneLevel - 1) / 4),
+      speed01, Math.min(4, (this.run.sceneLevel - 1) / 4),
       this.run.sceneLevel >= BIRD.nearSceneLevel, dt,
+      tierOf(this.run.millLevel),
     );
 
     this.saveTimer -= dt;
@@ -228,10 +362,15 @@ export class MillGame {
   }
 
   private walk(dt: number) {
+    if (this.grazeT > 0) this.grazeT = Math.max(0, this.grazeT - dt);
+
     const tier = tierOf(this.run.millLevel);
     const assistTier = Math.max(0, tier - 2); // steam and star tiers help push
-    const floor = this.maxSpeed() * ECONOMY.autoAssistPerTier * assistTier * 2;
-    this.speed *= Math.exp(-this.animal.drag * dt);
+    const floor = this.grazeT > 0 ? 0 : this.maxSpeed() * ECONOMY.autoAssistPerTier * assistTier * 2;
+    // ox enters a steady low-drag glide once its rhythm settles
+    const oxGlide = this.animal.id === 'ox' && this.combo >= 14;
+    const drag = this.grazeT > 0 ? 6 : this.animal.drag * (oxGlide ? 0.45 : 1) * (this.donkeyStubborn > 0 ? 1.35 : 1);
+    this.speed *= Math.exp(-drag * dt);
     if (this.speed < floor) this.speed = damp(this.speed, floor, 1.5, dt);
 
     const dTheta = (this.speed * dt) / WALK_RADIUS;
@@ -250,20 +389,114 @@ export class MillGame {
     // the cadence fades if you stop
     if (platform.now() - this.lastStepAt > RHYTHM.maxInterval * 1.5 && this.combo > 0) {
       this.combo = 0;
+      this.horseGallop = false;
       this.ui.cadence(0);
     }
 
-    this.walkPhase += this.speed * dt * 3.4;
+    this.walkPhase += this.speed * dt * (this.horseGallop ? 4.2 : 3.4);
     this.bob = damp(this.bob, 0, 6, dt);
     this.placeCamera(dt);
     this.refreshHud();
+  }
+
+  private updateTuft(dt: number, time: number) {
+    this.tuft.update(dt, time);
+    if (this.dash || this.run.sceneLevel < TUFT_UNLOCK_SCENE) return;
+
+    if (!this.tuft.shown) {
+      if (this.grazeT > 0) return;
+      this.tuftTimer -= dt;
+      if (this.tuftTimer <= 0 && this.mirageState !== 'showing') {
+        this.tuftSpawnAngle = this.run.angle;
+        this.tuft.spawn(this.run.angle + 1.45);
+        this.tuftStopT = 0;
+      }
+      return;
+    }
+
+    // blown away if ignored for two full laps
+    if (this.grazeT <= 0 && this.run.angle - this.tuftSpawnAngle > Math.PI * 4.2) {
+      this.tuft.clear();
+      this.tuftTimer = 48 + Math.random() * 34;
+      return;
+    }
+
+    if (this.grazeT > 0) {
+      // finish eating the tuft halfway through the grazing animation
+      if (this.grazeT < 0.7) this.tuft.clear();
+      return;
+    }
+
+    const near = Math.abs(angleDiff(this.run.angle, this.tuft.angle)) < 0.55;
+    const resting = platform.now() - this.lastStepAt >= 0.45;
+    if (near && resting) {
+      this.tuftStopT += dt;
+      if (this.tuftStopT >= 0.25) {
+        this.tuftStopT = 0;
+        this.grazeT = 1.85;
+        this.grazeBuff = 18;
+        this.tuftTimer = 48 + Math.random() * 34;
+        this.run.tuftsEaten = (this.run.tuftsEaten ?? 0) + 1;
+        this.sound.graze();
+        this.ui.toast(TEXT.tuftEaten, 3.2);
+        saveRun(this.run);
+      }
+    } else {
+      this.tuftStopT = Math.max(0, this.tuftStopT - dt * 2);
+    }
+  }
+
+  private updateDonkey(dt: number) {
+    if (this.animal.id !== 'donkey' || this.dash || this.grazeT > 0) return;
+    if (this.donkeyStubborn > 0) {
+      this.donkeyStubborn -= dt;
+      if (this.speed < 0.32) {
+        this.donkeyWait += dt;
+        if (this.donkeyWait >= 0.85) {
+          this.donkeyStubborn = 0;
+          this.donkeyWait = 0;
+          this.donkeyTimer = 32 + Math.random() * 18;
+          this.stubbornCharge = Math.min(3, this.stubbornCharge + 1);
+          this.run.ropeWear = clamp((this.run.ropeWear ?? 0) + 0.02);
+          this.ui.toast(TEXT.donkeyCharged, 3);
+          saveRun(this.run);
+        }
+      } else {
+        this.donkeyWait = Math.max(0, this.donkeyWait - dt);
+      }
+      if (this.donkeyStubborn <= 0) this.donkeyTimer = 32 + Math.random() * 18;
+      return;
+    }
+    if (this.speed > 0.35 && this.mirageState !== 'showing') {
+      this.donkeyTimer -= dt;
+      if (this.donkeyTimer <= 0) {
+        this.donkeyStubborn = 3.8;
+        this.donkeyWait = 0;
+      }
+    }
+  }
+
+  private updateCue() {
+    if (this.dash || this.promptShown) {
+      this.ui.cue('');
+      return;
+    }
+    const nearTuft = this.tuft.shown && this.grazeT <= 0 && Math.abs(angleDiff(this.run.angle, this.tuft.angle)) < 0.55;
+    if (nearTuft) return this.ui.cue(TEXT.tuftCue);
+    if (this.donkeyStubborn > 0) return this.ui.cue(TEXT.donkeyStubbornCue);
+    const speed01 = clamp(this.speed / this.animal.maxSpeed);
+    if (this.bird.perched && this.animal.id !== 'stag' && speed01 > 0.45) return this.ui.cue(TEXT.birdQuietCue);
+    if (this.horseGallop) return this.ui.cue(TEXT.horseGallopCue);
+    if (this.animal.id === 'ox' && this.combo >= 14) return this.ui.cue(TEXT.oxGlideCue);
+    this.ui.cue('');
   }
 
   private placeCamera(dt: number) {
     const cam = this.yard.camera;
     const a = this.run.angle;
     const moving = clamp(this.speed / 0.6);
-    const bobY = Math.sin(this.walkPhase * 2) * 0.03 * moving - this.bob * 0.025;
+    const grazeDip = this.grazeT > 0 ? Math.sin(clamp(this.grazeT / 1.85) * Math.PI) * 0.22 : 0;
+    const bobY = Math.sin(this.walkPhase * 2) * 0.03 * moving - this.bob * 0.025 - grazeDip;
     this.shake = damp(this.shake, 0, 5, dt);
     cam.position.set(
       Math.cos(a) * WALK_RADIUS,
@@ -275,8 +508,12 @@ export class MillGame {
     const lx = this.input.lookX;
     const mouseYaw = Math.abs(lx) < 0.3 ? 0 : (lx - Math.sign(lx) * 0.3) / 0.7;
     let target = this.glance > 0 ? MILL_YAW : HEAD_YAW + mouseYaw * (mouseYaw > 0 ? MILL_YAW - HEAD_YAW : 0.8);
+    // bend slightly outward toward the grass tuft while grazing
+    if (this.grazeT > 0 && this.glance <= 0 && mouseYaw === 0) target = -0.25;
+    // the donkey glances outward past the fence when feeling stubborn
+    else if (this.donkeyStubborn > 0 && this.glance <= 0 && mouseYaw === 0) target = -0.38;
     // a visiting bird draws the eye, unless the player is already looking somewhere
-    const watching = this.glance <= 0 && mouseYaw === 0 && this.bird.here;
+    const watching = this.glance <= 0 && mouseYaw === 0 && this.bird.here && this.grazeT <= 0;
     if (watching) {
       const dx = this.bird.at.x - cam.position.x, dz = this.bird.at.z - cam.position.z;
       const ahead = -Math.sin(a) * dx + Math.cos(a) * dz, inward = -Math.cos(a) * dx - Math.sin(a) * dz;
@@ -287,14 +524,15 @@ export class MillGame {
       .set(-Math.sin(a), 0, Math.cos(a))
       .multiplyScalar(Math.cos(this.yaw))
       .addScaledVector(this.tmpPos.set(-Math.cos(a), 0, -Math.sin(a)), Math.sin(this.yaw));
-    this.tmpLook.y = -0.06;
+    this.tmpLook.y = -0.06 - grazeDip * 1.4;
     this.tmpLook.add(cam.position);
     cam.up.set(Math.sin(this.walkPhase) * 0.012 * moving + (Math.random() - 0.5) * this.shake * 0.02, 1, 0);
     cam.lookAt(this.tmpLook);
     // the body follows the head only part of the way; beyond that it's just the eyes turning
     const body = clamp(this.yaw, -0.5, 0.45);
     this.rider.place(cam.position, Math.atan2(Math.sin(a) * Math.cos(body) + Math.cos(a) * Math.sin(body), -Math.cos(a) * Math.cos(body) + Math.sin(a) * Math.sin(body)));
-    const fov = fitFov(70, cam.aspect);
+    const baseFov = this.horseGallop ? 74.5 : 70;
+    const fov = fitFov(baseFov, cam.aspect);
     if (Math.abs(cam.fov - fov) > 0.01) {
       cam.fov = damp(cam.fov, fov, 3, dt);
       cam.updateProjectionMatrix();
@@ -328,7 +566,8 @@ export class MillGame {
     const cam = this.yard.camera;
     cam.getWorldDirection(this.tmpLook).setY(0).normalize();
     this.tmpPos.copy(m.group.position).sub(cam.position).setY(0).normalize();
-    const facing = this.tmpLook.dot(this.tmpPos) > Math.cos(MIRAGE.promptCone);
+    const cone = MIRAGE.promptCone + (this.animal.id === 'stag' ? 0.35 : 0);
+    const facing = this.tmpLook.dot(this.tmpPos) > Math.cos(cone);
     const show = facing && env > 0.45;
     // off to one side: which side is the sign of (toMirage · camera right)
     const side = -this.tmpLook.z * this.tmpPos.x + this.tmpLook.x * this.tmpPos.z > 0 ? 1 : -1;
@@ -357,36 +596,57 @@ export class MillGame {
     let lookMirage: number;
     let fov: number;
 
-    if (d.t < DASH_OUT) {
-      const k = d.t / DASH_OUT;
+    if (d.phase === 'out') {
+      const k = clamp(d.t / DASH_OUT);
       out = ROPE * (1 - Math.pow(1 - k, 2));
       lookMirage = smoothstep(0, 0.35, d.t);
       fov = 70 + 10 * k;
       this.walkPhase += dt * 9;
-    } else if (!d.success) {
-      if (!d.tightened) {
-        d.tightened = true;
-        this.shake = 1;
+      if (d.t >= DASH_OUT) {
+        d.phase = 'tug';
+        d.t = 0;
+        this.shake = 0.9;
         this.sound.ropeTight();
+        this.ui.rope(true, 0, d.wearBefore);
       }
-      const k = clamp((d.t - DASH_OUT) / (DASH_BACK - DASH_OUT));
-      out = ROPE * (1 - smoothstep(0.15, 1, k)) + Math.sin(k * 30) * 0.06 * (1 - k);
+    } else if (d.phase === 'tug') {
+      d.strain = Math.max(0, d.strain - dt * 0.24);
+      const previewWear = clamp(d.wearBefore + this.tugWearGain(d.peakStrain) * clamp(d.t / DASH_TUG));
+      this.ui.rope(true, d.strain, previewWear);
+      out = ROPE + d.strain * 0.65 + Math.sin(d.t * 28) * 0.035 * (0.4 + d.strain);
+      lookMirage = 1;
+      fov = 80 + d.strain * 6;
+      this.walkPhase += dt * (5 + d.strain * 7);
+      if (d.t >= DASH_TUG) {
+        const gain = this.tugWearGain(d.peakStrain);
+        const nextWear = clamp(d.wearBefore + gain);
+        d.wearAfter = nextWear;
+        this.run.ropeWear = nextWear;
+        this.stubbornCharge = 0;
+        const chance = freedomChance(this.run.sceneLevel, this.run.mirageFails, this.animal) * (0.65 + 0.95 * d.peakStrain);
+        if (nextWear >= 1 || Math.random() < chance) {
+          this.enterFreeDash(d);
+        } else {
+          d.phase = 'back';
+          d.t = 0;
+          this.shake = 0.8;
+          this.sound.ropeTight();
+          this.ui.rope(false, 0, nextWear);
+        }
+      }
+    } else if (d.phase === 'back') {
+      const k = clamp(d.t / DASH_BACK);
+      out = ROPE * (1 - smoothstep(0.15, 1, k)) + Math.sin(k * 26) * 0.05 * (1 - k);
       lookMirage = 1 - smoothstep(0.3, 1, k);
       fov = 80 - 10 * smoothstep(0, 0.6, k);
       m.opacity = Math.max(0, m.opacity - dt * 1.1);
       m.clarity = Math.max(0, this.clarity() - k);
-      if (d.t >= DASH_BACK) return this.endFailedDash();
+      if (d.t >= DASH_BACK) return this.endFailedDash(d);
     } else {
-      if (!d.tightened) {
-        d.tightened = true;
-        this.sound.snap();
-        this.ui.toast(TEXT.snap, 2.2);
-        this.ui.flash(true, DASH_FREE - DASH_OUT);
-      }
-      const k = (d.t - DASH_OUT) / (DASH_FREE - DASH_OUT);
+      const k = clamp(d.t / DASH_FREE);
       out = ROPE + k * k * 14;
       lookMirage = 1;
-      fov = 80 + 18 * k * k;
+      fov = 82 + 18 * k * k;
       m.opacity = Math.min(1, m.opacity + dt);
       m.clarity = Math.min(1, this.clarity() + k);
       this.walkPhase += dt * 12;
@@ -406,24 +666,41 @@ export class MillGame {
     cam.updateProjectionMatrix();
   }
 
-  private endFailedDash() {
+  private endFailedDash(d: Dash) {
     this.dash = null;
     this.speed = 0;
     this.combo = 0;
+    this.horseGallop = false;
     this.run.mirageFails++;
     this.mirageState = 'waiting';
     this.mirageTimer = this.mirageInterval();
     this.yard.mirage.opacity = 0;
     const lines = TEXT.failLines;
     this.ui.toast(lines[(this.run.mirageFails - 1) % lines.length], 3.5);
-    if (this.run.mirageFails % 5 === 0) this.ui.toast(TEXT.pityHint, 3);
+    if (d.wearBefore < 0.35 && d.wearAfter >= 0.35) this.ui.toast(TEXT.ropeWearLow, 3.2);
+    else if (d.wearBefore < 0.7 && d.wearAfter >= 0.7) this.ui.toast(TEXT.ropeWearHigh, 3.2);
+    else if (this.run.mirageFails % 5 === 0) this.ui.toast(TEXT.pityHint, 3);
     saveRun(this.run);
   }
 
   private free() {
     this.done = true;
     this.dash = null;
+    this.ui.rope(false, 0, 0);
+    this.ui.cue('');
     this.onFreedom(this.run);
+  }
+
+  /** Live gameplay state fed to the background music director. */
+  get musicMood() {
+    return {
+      mirage: this.mirageState === 'showing' ? clamp(this.yard.mirage.opacity) : 0,
+      tug: this.dash?.phase === 'tug' ? 0.5 + 0.5 * this.dash.strain : 0,
+      bird: this.bird.perched ? 1 : 0,
+      graze: this.grazeBuff > 0 ? clamp(this.grazeBuff / 6) : 0,
+      glide: this.animal.id === 'ox' && this.combo >= 14 ? 1 : 0,
+      gallop: this.horseGallop ? 1 : 0,
+    };
   }
 
   private refreshHud() {

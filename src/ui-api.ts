@@ -1,4 +1,4 @@
-import type { AnimalId } from './config';
+import { TEXT, type AnimalId } from './config';
 
 // What the game asks of a UI. The web page draws it with DOM (ui.ts); the mini game,
 // which has no DOM, paints it on a canvas (canvas-ui/).
@@ -92,6 +92,10 @@ export interface GameUi {
   /** A new tier gets its own moment: its name, large, and one line beneath. */
   tier(kind: 'mill' | 'scene', tier: number, name: string, line: string): void;
   prompt(v: boolean): void;
+  /** Tug-of-war gauge while straining against the rope toward the mirage. */
+  rope(active: boolean, strain: number, wear: number): void;
+  /** Quiet contextual cue near the cadence bar (empty string hides it). */
+  cue(text: string): void;
   /** A soft glow at the screen edge on the side the mirage is (side 0 hides it). */
   mirageHint(side: -1 | 0 | 1, strength: number): void;
   /** Fade to (or from) white over `seconds`. */
@@ -100,10 +104,18 @@ export interface GameUi {
   hideEnding(): void;
 }
 
-export const ORDINAL = ['一', '二', '三', '四', '五'];
+export const ORDINAL = TEXT.ordinals;
+
+/** Big numbers in 万 and 亿, or in k and M for the English web page (setWesternNumbers). */
+let western = false;
+export const setWesternNumbers = () => { western = true; };
 
 export function formatJin(n: number) {
-  if (n >= 1e8) return (n / 1e8).toFixed(2) + ' 亿';
-  if (n >= 1e4) return (n / 1e4).toFixed(n >= 1e5 ? 1 : 2) + ' 万';
+  if (western) {
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e8 ? 0 : 2) + 'M';
+    if (n >= 1e4) return (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'k';
+  }
+  else if (n >= 1e8) return (n / 1e8).toFixed(2) + ' 亿';
+  else if (n >= 1e4) return (n / 1e4).toFixed(n >= 1e5 ? 1 : 2) + ' 万';
   return n < 100 ? n.toFixed(1) : Math.floor(n).toString();
 }

@@ -13,6 +13,12 @@ export interface RunState {
   playTime: number;
   mirageSeen: number;
   mirageFails: number;
+  /** cumulative rope fray from tugging toward the mirage (0..1) */
+  ropeWear?: number;
+  /** times a perched bird sang a full piece because you slowed down */
+  birdGifts?: number;
+  /** stray grass tufts grazed along the path */
+  tuftsEaten?: number;
 }
 
 export interface MetaState {
@@ -39,6 +45,9 @@ export const newRun = (animal: AnimalId): RunState => ({
   playTime: 0,
   mirageSeen: 0,
   mirageFails: 0,
+  ropeWear: 0,
+  birdGifts: 0,
+  tuftsEaten: 0,
 });
 
 export function read<T>(key: string): T | null {

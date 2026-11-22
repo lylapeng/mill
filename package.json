@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:en": "tsc --noEmit && VITE_EDITION=en vite build && rm -f dist-en.zip && cd dist-en && zip -qr ../dist-en.zip . -x \"*.DS_Store\"",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "build:minigame": "tsc --noEmit && vite build --config vite.minigame.config.ts",

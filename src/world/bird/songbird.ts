@@ -22,8 +22,8 @@ for (let i = 0; i <= 56; i++) {
   // denser towards both tips, where the curves close
   const z = -0.475 + (0.5 - 0.5 * Math.cos((i / 56) * Math.PI)) * 1.047;
   const [t, b] = shapeAt(z), h = Math.max(0.001, (t - b) / 2);
-  // from the front the body is a wide ball and the head a narrower one on top of it
-  const wide = 0.92 + 0.2 * smooth(0.36, 0.14, z) * smooth(-0.42, -0.12, z);
+  // fuller through the neck and shoulders so head and body read as one round puffball
+  const wide = 0.96 + 0.16 * smooth(0.42, 0.14, z) * smooth(-0.42, -0.12, z);
   PROFILE.push([z, (t + b) / 2, h * wide, h, h]);
 }
 const HEAD = V(0, 0.165, 0.39);
@@ -45,7 +45,7 @@ function ring(s: number) {
 function surface(s: number, phi: number, out = V()) {
   const [z, cy, rx, rt, rb] = ring(s);
   const c = -Math.cos(phi);
-  const shoulder = 1 - 0.26 * Math.max(0, c) * smooth(0.42, 0.26, z);
+  const shoulder = 1 - 0.07 * Math.max(0, c) * smooth(0.42, 0.24, z);
   return out.set(rx * Math.sin(phi) * shoulder, cy + c * (c > 0 ? rt : rb), z);
 }
 function sAt(z: number) {
@@ -103,10 +103,12 @@ function paintBody(species: Species, face: Float32Array, NS: number, NA: number)
         az: Math.atan2(ax, q.z),
         el: Math.atan2(q.y, Math.hypot(q.x, q.z)),
       });
+      // subtle directional down-feather grain so the body reads plush instead of painted wood
+      const grain = 0.955 + 0.09 * noise(s * 24 + Math.sin(phi) * 3, phi * 18);
       const i = (y * W + x) * 4;
-      data[i] = 255 * clamp01(c[0]);
-      data[i + 1] = 255 * clamp01(c[1]);
-      data[i + 2] = 255 * clamp01(c[2]);
+      data[i] = 255 * clamp01(c[0] * grain);
+      data[i + 1] = 255 * clamp01(c[1] * grain);
+      data[i + 2] = 255 * clamp01(c[2] * grain);
       data[i + 3] = 255;
     }
   }
@@ -214,7 +216,7 @@ export interface Host {
 export interface Leg { thigh: THREE.Bone; shank: THREE.Bone; foot: THREE.Bone; hip: THREE.Vector3; side: number }
 
 // How the head sits on the perch, relative to the body. Shared with rig.ts: seatHead() is measured in this pose.
-export const SEAT = { neckX: 0.55, headX: 0.2, headY: 0.03, headZ: 0.085 };
+export const SEAT = { neckX: 0.55, headX: 0.2, headY: 0.015, headZ: 0.055 };
 const NECK_AT = [0.08, 0.22], HEAD_AT = [0.13, 0.33]; // y, z of the bones as bound
 const FACE = { eye: 0.471, axis: 0.142, unit: 0.139 }; // the eye's z, the bill's y, and eye to bill tip
 const SEAT_FROM = 0.2, SEAT_TO = 0.44, SEAT_CHIN = 0.51; // the stretch of body, in z, that the join is redrawn over
@@ -309,7 +311,8 @@ function seatNormals(g: Soup, NS: number, NA: number, iNeck: number, iHead: numb
  * Turning the head is a true rotation in the shader and not a blend of bones: a bird's head turns inside its
  * feathers, and blending the head and body bones through a turn this big drags the skin in and folds it.
  */
-function twistable(m: THREE.Material, u: { angle: THREE.IUniform; pivot: THREE.IUniform; axis: THREE.IUniform }) {
+function twistable(m: THREE.Material, u: { angle: THREE.IUniform; pivot: THREE.IUniform; axis: THREE.IUniform }, velvet = false) {
+  m.customProgramCacheKey = () => `${m.type}-${velvet ? 'bird-twist-velvet' : 'bird-twist'}`;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTwist = u.angle; sh.uniforms.uPivot = u.pivot; sh.uniforms.uAxis = u.axis;
     sh.vertexShader = sh.vertexShader
@@ -323,6 +326,15 @@ vec3 turnHead(vec3 p) {
 }`)
       .replace('#include <skinnormal_vertex>', '#include <skinnormal_vertex>\nobjectNormal = turnHead(objectNormal);')
       .replace('#include <skinning_vertex>', '#include <skinning_vertex>\ntransformed = uPivot + turnHead(transformed - uPivot);');
+    if (velvet) {
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `float bFres = 1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0);
+        float bRim = smoothstep(0.45, 0.95, bFres);
+        gl_FragColor.rgb += mix(diffuseColor.rgb, vec3(1.0, 0.97, 0.91), 0.45) * bRim * 0.24;
+        #include <dithering_fragment>`,
+      );
+    }
   };
 }
 
@@ -580,6 +592,25 @@ export function buildSongbird() {
   }
   g.end(eStart, 3);
 
+  // eye catchlights: a tiny bright glint on each dark eye so it stays alive in overcast or shadow
+  const glStart = g.begin();
+  for (let idx = 0; idx < eyes.length; idx++) {
+    const side = idx === 0 ? 1 : -1;
+    const c = eyes[idx];
+    const R = 0.034;
+    const gx = c.x + side * R * 0.62, gy = c.y + R * 0.45, gz = c.z + R * 0.55;
+    const gr = R * 0.24, A = 8, B = 6, base = g.pos.length / 3;
+    for (let i = 0; i <= B; i++) for (let j = 0; j <= A; j++) {
+      const th = (i / B) * Math.PI, ph = (j / A) * Math.PI * 2;
+      g.v(gx + gr * Math.sin(th) * Math.cos(ph), gy + gr * Math.cos(th), gz + gr * Math.sin(th) * Math.sin(ph), 0, 0, WHITE, iHead);
+    }
+    for (let i = 0; i < B; i++) for (let j = 0; j < A; j++) {
+      const a = base + i * (A + 1) + j, b = a + 1, d = a + A + 1, e = d + 1;
+      g.idx.push(a, b, d, b, e, d);
+    }
+  }
+  g.end(glStart, 5);
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(g.pos, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(g.uv, 2));
@@ -613,15 +644,18 @@ export function buildSongbird() {
   const bodyMat = new THREE.MeshStandardMaterial({ map: first.body, roughness: 0.78 });
   const featherMat = featherMaterial(first.feathers);
   const legMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48 });
+  const glintMat = new THREE.MeshBasicMaterial({ color: '#fffdf7' });
   const mats = [
     bodyMat,
     featherMat,
     new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48 }),
     new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.12, envMapIntensity: 0.5 }),
     legMat,
+    glintMat,
   ];
   const twist = { angle: { value: 0 }, pivot: { value: V() }, axis: { value: V(0, 1, 0) } };
-  for (const m of [mats[0], mats[2], mats[3]]) twistable(m, twist);
+  twistable(mats[0], twist, true);
+  for (const m of [mats[2], mats[3], mats[5]]) twistable(m, twist, false);
   /** repaint it as another bird; the same geometry and bones throughout */
   const wear = (species: Species) => {
     const s = skin(species);

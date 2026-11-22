@@ -278,7 +278,22 @@ button {
 .hoof-icon svg { display: block; width: 20px; height: 20px; fill: currentColor; opacity: 0.85; }
 .hoof-wrap:last-child .hoof-icon svg { transform: scaleX(-1); }
 .hoof.hit { animation: hit 0.3s ease; }
-.cadence-wrap { width: 150px; padding-top: 10px; text-align: center; }
+.cadence-wrap { position: relative; width: 150px; padding-top: 10px; text-align: center; }
+.cue-line {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translate(-50%, 4px);
+  white-space: nowrap;
+  font-size: var(--fs-s);
+  letter-spacing: var(--track-s);
+  color: var(--gold);
+  text-shadow: 0 1px 10px rgba(20, 14, 8, 0.55);
+  opacity: 0;
+  transition: opacity 0.45s ease, transform 0.45s ease;
+  pointer-events: none;
+}
+.cue-line.in { opacity: 0.92; transform: translate(-50%, 0); }
 .cadence-label { font-size: 12px; letter-spacing: var(--track-l); color: var(--ink-3); margin-bottom: 8px; transition: color 0.4s; }
 .cadence-label.steady { color: var(--gold); }
 .cadence { position: relative; height: 3px; background: rgba(251, 246, 236, 0.16); border-radius: 3px; }
@@ -380,6 +395,43 @@ button {
 .prompt-q { font-size: var(--fs-l); letter-spacing: var(--track-l); color: var(--ink-2); }
 .prompt-a { margin-top: 12px; font-size: var(--fs-m); letter-spacing: var(--track-l); color: var(--gold); animation: breathe 2.4s ease-in-out infinite; }
 
+.rope-ui {
+  position: absolute;
+  left: 50%;
+  top: 22%;
+  width: min(240px, 68vw);
+  transform: translate(-50%, 8px);
+  text-align: center;
+  opacity: 0;
+  transition: opacity 0.3s ease, transform 0.3s ease;
+  pointer-events: none;
+}
+.rope-ui.in { opacity: 1; transform: translate(-50%, 0); }
+.rope-label {
+  font-size: var(--fs-m);
+  letter-spacing: var(--track-l);
+  color: var(--gold);
+  text-shadow: 0 1px 14px rgba(20, 14, 8, 0.55);
+  margin-bottom: 12px;
+}
+.rope-track {
+  position: relative;
+  height: 4px;
+  border-radius: 4px;
+  background: rgba(251, 246, 236, 0.16);
+  overflow: hidden;
+}
+.rope-wear, .rope-strain {
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  transform-origin: left;
+  transform: scaleX(0);
+}
+.rope-wear { background: rgba(243, 215, 154, 0.32); transition: transform 0.25s ease; }
+.rope-strain { background: var(--gold); transition: transform 0.08s linear; }
+.rope-ui.hot .rope-strain { box-shadow: 0 0 12px rgba(243, 215, 154, 0.85); }
+
 .flash {
   position: absolute;
   inset: 0;
@@ -446,5 +498,30 @@ button {
   .herd { gap: 6px; }
   .portrait { width: 30vw; }
   .steps { bottom: 18px; }
+  .rope-ui { top: 34%; }
   .keepsake-grid { grid-template-columns: repeat(2, auto); }
+}
+
+/* The English web page (main.ts sets lang="en"): Latin type wants far less tracking than the Chinese lines, and a
+   book serif instead of Songti; the title loses the brush font, which only has 拉磨. */
+html[lang='en'] {
+  --track-s: 0.03em;
+  --track-l: 0.08em;
+  --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+}
+html[lang='en'] .title h1 { font-family: var(--serif); font-style: italic; letter-spacing: 0.01em; margin: 0; }
+html[lang='en'] .controls,
+html[lang='en'] .keepsake-label,
+html[lang='en'] .keepsake-date,
+html[lang='en'] .card-next { letter-spacing: 0.02em; }
+html[lang='en'] .ending-main { letter-spacing: 0.06em; margin: 0; }
+html[lang='en'] .tier-card .tier-name { letter-spacing: 0.2em; }
+html[lang='en'] .tier-card.in .tier-name { letter-spacing: 0.04em; }
+html[lang='en'] .tier-name, html[lang='en'] .portrait-name { margin-left: 0; }
+/* English tier names run three times as wide as the Chinese two characters; on a phone they reached the upgrade cards */
+html[lang='en'] .tier-name { font-size: clamp(26px, 6.4vw, 64px); }
+@media (max-width: 640px) {
+  /* on a phone the upgrade cards reach about 40% down; the long English tier names sat on them */
+  html[lang='en'] .notices { top: 43%; }
+  html[lang='en'] .rope-ui { top: 43%; }
 }

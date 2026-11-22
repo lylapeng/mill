@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import './style.css';
 import { App } from './app';
+import { TEXT } from './config';
 import { Input, attachDom } from './input';
 import { loadRun, newRun, saveRun, type RunState } from './save';
 import { Ui } from './ui';
@@ -8,8 +9,23 @@ import { platform } from './platform';
 import { Animal, loadModels } from './world/models';
 import { setSeason } from './season';
 import { roster } from './minigame/stag';
+import { useTable } from './locale';
+import { setWesternNumbers } from './ui-api';
+import english from './locales/en.json';
 
 // The web page: DOM UI, keyboard and mouse.
+
+// English on the web page only: ?lang=en or ?lang=zh picks, the English edition (npm run build:en) is
+// English unless asked, otherwise the browser's language decides. Must run before anything reads TEXT.
+const langParam = new URLSearchParams(location.search).get('lang');
+const nav = navigator.languages?.[0] ?? navigator.language ?? '';
+const lang = langParam === 'en' || langParam === 'zh' ? langParam : import.meta.env.VITE_EDITION === 'en' ? 'en' : !nav || /^zh\b/i.test(nav) ? 'zh' : 'en';
+if (lang === 'en') {
+  useTable(english);
+  setWesternNumbers();
+}
+document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+document.title = TEXT.title;
 
 // ?season=xmas previews the Christmas snow on any date, ?season=none turns it off
 const seasonParam = new URLSearchParams(location.search).get('season');
@@ -18,7 +34,7 @@ if (seasonParam) setSeason(seasonParam === 'xmas' ? 'xmas' : null);
 // the animals are the only files to fetch; wait for them before building the world
 const loading = document.createElement('div');
 loading.className = 'loading';
-loading.textContent = '一圈，又一圈';
+loading.textContent = TEXT.loading;
 document.body.append(loading);
 await loadModels(['stag']);
 

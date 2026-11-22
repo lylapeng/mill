@@ -16,11 +16,18 @@ export class Behave {
   t = 0; dur = 3;
   nextLook = 0; look = { y: 0, x: 0, z: 0 }; head = { y: 0, x: 0, z: 0 };
   flick = 0; wingPhase = 0;
+  singT = 0; singDur = 1.4;
   auto = true;
   queue: Act[] = [];
   home = { x: 0, y: 0, z: 0 };
   hopFrom = 0; hops = 0;
   range = 1;
+
+  /** Open and flutter the lower bill while a birdsong clip plays. */
+  sing(dur = 1.5) {
+    this.singDur = dur;
+    this.singT = dur;
+  }
 
   start(a: Act) {
     this.act = a; this.t = 0;
@@ -55,6 +62,15 @@ export class Behave {
     this.flick = Math.max(0, this.flick - dt * 7);
     if (Math.random() < dt * 0.55) this.flick = 1;
     p.tailX -= Math.sin(this.flick * Math.PI) * 0.34;
+
+    // singing: slight upward tilt of the head and gentle bill trill
+    if (this.singT > 0) {
+      this.singT = Math.max(0, this.singT - dt);
+      const env = Math.sin((this.singT / Math.max(0.01, this.singDur)) * Math.PI);
+      const trill = (0.5 + 0.5 * Math.sin(this.t * 28)) * (0.6 + 0.4 * Math.sin(this.t * 11));
+      p.jaw = (0.08 + 0.2 * trill) * env;
+      p.headX -= 0.14 * env;
+    }
 
     if (this.act === 'hop') this.hop(p, u);
     if (this.act === 'peck') this.peck(p, u);
