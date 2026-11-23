@@ -281,8 +281,10 @@ export class Freedom {
         animal: a,
         mode: grazing ? 'graze' : 'roam',
         fixed: false,
-        slotX: side * (2.8 + (idx % 3) * 1.1),
-        slotZ: 0.6 - (idx % 3) * 1.2,
+        // a little ahead and to the side, so they run in view (about 22° off the line of sight,
+        // inside even a portrait phone's field of view); right beside you they were never seen
+        slotX: side * (1.8 + (idx % 3) * 0.5),
+        slotZ: 4.5 + (idx % 3) * 1.0,
         speed: grazing ? 0 : 4.2,
       });
     });
