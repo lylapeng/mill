@@ -49,6 +49,11 @@ const MILL_YAW = 1.3;
 /** as far round as the head goes to watch a bird on the beam */
 const BIRD_YAW = 1.9;
 const TUFT_UNLOCK_SCENE = 2;
+/**
+ * Galloping scales push and drag alike: the same average speed, half the lurch on each step.
+ * At full strength the quick steps shook the whole view (seen on an iPhone 16, 2026-11-24).
+ */
+const GALLOP_GLIDE = 0.5;
 
 const angleDiff = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
@@ -89,6 +94,10 @@ export class MillGame {
   private birdScaredTipped = false;
   /** animal-specific feel state */
   private horseGallop = false;
+  /** eases 0 → 1 into the gallop, so the view never switches gait in one frame */
+  private gallopMix = 0;
+  /** recent step interval, smoothed: one uneven step must not end (or start) the gallop */
+  private stride = 0;
   private donkeyTimer = 30;
   private donkeyStubborn = 0;
   private donkeyWait = 0;
@@ -179,11 +188,15 @@ export class MillGame {
     this.lastStepAt = now;
     this.lastSide = side;
 
-    this.horseGallop = this.animal.id === 'horse' && this.combo >= 10 && this.lastInterval > 0 && this.lastInterval < 0.48;
+    this.stride = interval > RHYTHM.maxInterval ? 0 : this.stride ? this.stride + (interval - this.stride) * 0.3 : interval;
+    // harder to enter than to leave: a hand wavering around one threshold flipped it every second or so
+    this.horseGallop =
+      this.animal.id === 'horse' && this.stride > 0 &&
+      (this.horseGallop ? this.combo >= 6 && this.stride < 0.54 : this.combo >= 10 && this.stride < 0.47);
     const grazeMult = this.grazeBuff > 0 ? 1.12 : 1;
     // pushing the donkey while it is looking out slows it a bit, without stumbling
     const stubbornMult = this.donkeyStubborn > 0 ? 0.55 : 1;
-    const power = this.animal.stepPower * (1 + this.combo * RHYTHM.bonusPerCombo) * grazeMult * stubbornMult;
+    const power = this.animal.stepPower * (1 + this.combo * RHYTHM.bonusPerCombo) * grazeMult * stubbornMult * (this.horseGallop ? GALLOP_GLIDE : 1);
     this.speed = Math.min(this.maxSpeed(), this.speed + power);
     this.bob = 1;
     this.sound.step(this.animal.id === 'ox' ? 1 : this.animal.id === 'horse' ? 0.75 : 0.6, tierOf(this.run.millLevel));
@@ -339,8 +352,7 @@ export class MillGame {
     this.updateCue();
 
     const speed01 = clamp(this.speed / this.animal.maxSpeed);
-    const galloping = this.dash !== null || this.horseGallop;
-    this.rider.update(dt, speed01, galloping, this.walkPhase, this.grazeT > 0);
+    this.rider.update(dt, speed01, this.dash ? 'dash' : this.horseGallop ? 'gallop' : null, this.walkPhase, this.grazeT > 0);
     this.yard.mill.update(dt, time, this.run.angle);
     this.bird.update(
       dt, this.yard.mill, birdStage(this.run.sceneLevel, this.run.millLevel), this.run.angle, this.yaw,
@@ -369,7 +381,7 @@ export class MillGame {
     const floor = this.grazeT > 0 ? 0 : this.maxSpeed() * ECONOMY.autoAssistPerTier * assistTier * 2;
     // ox enters a steady low-drag glide once its rhythm settles
     const oxGlide = this.animal.id === 'ox' && this.combo >= 14;
-    const drag = this.grazeT > 0 ? 6 : this.animal.drag * (oxGlide ? 0.45 : 1) * (this.donkeyStubborn > 0 ? 1.35 : 1);
+    const drag = this.grazeT > 0 ? 6 : this.animal.drag * (oxGlide ? 0.45 : 1) * (this.donkeyStubborn > 0 ? 1.35 : 1) * (this.horseGallop ? GALLOP_GLIDE : 1);
     this.speed *= Math.exp(-drag * dt);
     if (this.speed < floor) this.speed = damp(this.speed, floor, 1.5, dt);
 
@@ -386,6 +398,10 @@ export class MillGame {
       this.lapFlour = 0;
     }
 
+    // letting go ends the gallop at once: the horse still stops fast
+    if (this.horseGallop && platform.now() - this.lastStepAt > 0.75) this.horseGallop = false;
+    this.gallopMix = damp(this.gallopMix, this.horseGallop ? 1 : 0, 3, dt);
+
     // the cadence fades if you stop
     if (platform.now() - this.lastStepAt > RHYTHM.maxInterval * 1.5 && this.combo > 0) {
       this.combo = 0;
@@ -393,7 +409,7 @@ export class MillGame {
       this.ui.cadence(0);
     }
 
-    this.walkPhase += this.speed * dt * (this.horseGallop ? 4.2 : 3.4);
+    this.walkPhase += this.speed * dt * (3.4 - 0.8 * this.gallopMix);
     this.bob = damp(this.bob, 0, 6, dt);
     this.placeCamera(dt);
     this.refreshHud();
@@ -496,7 +512,7 @@ export class MillGame {
     const a = this.run.angle;
     const moving = clamp(this.speed / 0.6);
     const grazeDip = this.grazeT > 0 ? Math.sin(clamp(this.grazeT / 1.85) * Math.PI) * 0.22 : 0;
-    const bobY = Math.sin(this.walkPhase * 2) * 0.03 * moving - this.bob * 0.025 - grazeDip;
+    const bobY = Math.sin(this.walkPhase * 2) * 0.03 * moving * (1 - 0.5 * this.gallopMix) - this.bob * 0.025 * (1 - 0.6 * this.gallopMix) - grazeDip;
     this.shake = damp(this.shake, 0, 5, dt);
     cam.position.set(
       Math.cos(a) * WALK_RADIUS,
@@ -526,12 +542,12 @@ export class MillGame {
       .addScaledVector(this.tmpPos.set(-Math.cos(a), 0, -Math.sin(a)), Math.sin(this.yaw));
     this.tmpLook.y = -0.06 - grazeDip * 1.4;
     this.tmpLook.add(cam.position);
-    cam.up.set(Math.sin(this.walkPhase) * 0.012 * moving + (Math.random() - 0.5) * this.shake * 0.02, 1, 0);
+    cam.up.set(Math.sin(this.walkPhase) * 0.012 * moving * (1 - 0.5 * this.gallopMix) + (Math.random() - 0.5) * this.shake * 0.02, 1, 0);
     cam.lookAt(this.tmpLook);
     // the body follows the head only part of the way; beyond that it's just the eyes turning
     const body = clamp(this.yaw, -0.5, 0.45);
     this.rider.place(cam.position, Math.atan2(Math.sin(a) * Math.cos(body) + Math.cos(a) * Math.sin(body), -Math.cos(a) * Math.cos(body) + Math.sin(a) * Math.sin(body)));
-    const baseFov = this.horseGallop ? 74.5 : 70;
+    const baseFov = 70 + 4.5 * this.gallopMix;
     const fov = fitFov(baseFov, cam.aspect);
     if (Math.abs(cam.fov - fov) > 0.01) {
       cam.fov = damp(cam.fov, fov, 3, dt);

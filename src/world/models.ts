@@ -178,12 +178,17 @@ export class Rider {
     this.group.rotation.y = heading;
   }
 
-  /** `speed01` 0 stands, 1 walks briskly; `gallop` for running; `phase` is the gait (one step per π); `eating` bends to graze. */
-  update(dt: number, speed01: number, gallop = false, phase = 0, eating = false) {
+  /** `speed01` 0 stands, 1 walks briskly; `gallop`: a dash, or the horse's steady gallop (calmer); `phase` is the gait (one step per π); `eating` bends to graze. */
+  update(dt: number, speed01: number, gallop: 'dash' | 'gallop' | null = null, phase = 0, eating = false) {
     const a = this.animal;
     if (eating) {
       a.play('Eating', 0.35);
       a.pace = 1.05;
+    } else if (gallop === 'gallop') {
+      // the Gallop clip throws the head 27 cm up and down right in front of the camera (4 cm in
+      // Walk): fine for a short dash, not for minutes of pulling, so a steady gallop is a brisk walk
+      a.play('Walk');
+      a.pace = 1.6;
     } else if (gallop) {
       a.play('Gallop', 0.25);
       a.pace = 1.1;
@@ -198,7 +203,7 @@ export class Rider {
     a.update(dt);
 
     // the back rolls from side to side with each step and the head dips a little
-    this.swayAmount = THREE.MathUtils.damp(this.swayAmount, eating ? 0.15 : gallop ? 1.6 : speed01, 4, dt);
+    this.swayAmount = THREE.MathUtils.damp(this.swayAmount, eating ? 0.15 : gallop === 'dash' ? 1.6 : gallop ? 0.7 : speed01, 4, dt);
     const k = this.swayAmount;
     this.sway.rotation.z = Math.sin(phase) * 0.045 * k;
     this.sway.rotation.x = (Math.sin(phase * 2) * 0.03 - 0.01) * k + (eating ? 0.16 : 0);

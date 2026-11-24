@@ -373,7 +373,7 @@ export class Freedom {
     if (this.rider) {
       const speed01 = clamp(this.speed / 4.5);
       this.rider.place(cam.position, Math.atan2(-dir.x, -dir.z));
-      this.rider.update(dt, speed01, !this.resting && speed01 > 0.35, this.phase, this.resting && speed01 < 0.2);
+      this.rider.update(dt, speed01, !this.resting && speed01 > 0.35 ? 'dash' : null, this.phase, this.resting && speed01 < 0.2);
     }
 
     let alongCount = 0;
