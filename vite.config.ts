@@ -6,7 +6,7 @@ const englishShell: Plugin = {
   name: 'english-shell',
   transformIndexHtml: (html) => html
     .replace('<html lang="zh-CN">', '<html lang="en">')
-    .replace('<title>拉磨</title>', '<title>Millstone</title>\n    <meta name="description" content="Round and round. Now and then, a grassland on the horizon." />'),
+    .replace('<title>拉磨 · Millstone</title>', '<title>Millstone</title>'),
 };
 
 // Relative base so the build works from any static host path (GitHub Pages etc.).
