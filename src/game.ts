@@ -438,7 +438,7 @@ export class MillGame {
     this.yard.mill.update(dt, time, this.run.angle);
     this.bird.update(
       dt, this.yard.mill, birdStage(this.run.sceneLevel, this.run.millLevel), this.run.angle, this.yaw,
-      this.dash !== null || this.mirageState === 'showing',
+      this.dash !== null || this.mirageState === 'showing' || this.companion.active,
       speed01,
       this.animal.id === 'stag',
     );
