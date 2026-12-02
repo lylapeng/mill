@@ -6,6 +6,8 @@
 // link(), and anything that throws switches the sound off instead of stopping the game.
 
 import { platform } from './platform';
+import { isDawn, isNight, isRain, rainAmount, windStrength } from './atmosphere';
+import { winter } from './season';
 import { species, type Species } from './world/bird/coats';
 
 export type BirdCall = 'song' | 'call';
@@ -69,12 +71,16 @@ export class Sound {
   private master!: GainNode;
   private grindGain!: GainNode;
   private windGain!: GainNode;
+  private windFilter!: BiquadFilterNode;
+  private rainGain!: GainNode;
   private reverbSend!: GainNode;
   private musicGain: GainNode | null = null;
   private noise!: AudioBuffer;
   private muted = false;
   private broken = false;
   private birdTimer = 4;
+  private cricketTimer = 3;
+  private gustPhase = 0;
   private calls = new Map<string, AudioBuffer>();
   /** off once the engine rejects a pan: the mini game's own AudioParam has thrown on negative values */
   private canPan = true;
@@ -129,9 +135,22 @@ export class Sound {
     this.reverbSend.connect(this.makeReverb(this.master));
 
     // stone grinding: filtered noise whose level follows walking speed
-    this.grindGain = this.loopNoise(160, 1.2, 0);
-    // wind: always there, quietly
-    this.windGain = this.loopNoise(500, 0.4, 0.05);
+    this.grindGain = this.loopNoise(160, 1.2, 0).gain;
+    // wind: always there, quietly; gusts sweep its filter on windy days
+    const wind = this.loopNoise(500, 0.4, 0.05);
+    this.windGain = wind.gain;
+    this.windFilter = wind.filter;
+
+    // rain: soft higher-frequency patter from pink-ish noise, silent unless raining
+    const rainBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const rd = new Float32Array(rainBuf.length);
+    let rLast = 0;
+    for (let i = 0; i < rd.length; i++) {
+      rLast = (rLast + 0.35 * (Math.random() * 2 - 1)) / 1.35;
+      rd[i] = rLast * 1.4;
+    }
+    fill(rainBuf, 0, rd);
+    this.rainGain = this.loopNoise(1750, 0.45, 0, rainBuf).gain;
   }
 
   /** A convolution tail; the mini game's Web Audio may lack convolvers, so fall back to echoes. */
@@ -139,10 +158,10 @@ export class Sound {
     return makeReverb(this.ctx!, out, 2.8);
   }
 
-  private loopNoise(freq: number, q: number, level: number) {
+  private loopNoise(freq: number, q: number, level: number, buf: AudioBuffer = this.noise) {
     const ctx = this.ctx!;
     const src = ctx.createBufferSource();
-    src.buffer = this.noise;
+    src.buffer = buf;
     src.loop = true;
     const f = ctx.createBiquadFilter();
     f.type = 'bandpass';
@@ -152,7 +171,7 @@ export class Sound {
     g.gain.value = level;
     link(src, f, g, this.master);
     src.start();
-    return g;
+    return { gain: g, filter: f };
   }
 
   /** Where background music plugs in: under the master volume and the mute button. Null until started. */
@@ -304,21 +323,105 @@ export class Sound {
       // the heavier stone grind fades back as the mill upgrades, letting the music step forward
       const grindScale = Math.max(0.14, 1 - millTier * 0.21);
       this.grindGain.gain.setTargetAtTime(speed01 * 0.22 * grindScale, now, 0.2);
-      this.windGain.gain.setTargetAtTime(0.04 + beauty * 0.01, now, 1);
+
+      const wind = windStrength();
+      this.gustPhase += dt * (wind > 1.5 ? 0.55 : 0.22);
+      const gust = wind > 1.5 ? 0.78 + 0.36 * Math.sin(this.gustPhase) + 0.18 * Math.sin(this.gustPhase * 2.3) : 1;
+      this.windGain.gain.setTargetAtTime((0.04 + beauty * 0.01) * wind * gust, now, 0.8);
+      this.windFilter.frequency.setTargetAtTime(Math.max(260, 460 + (wind - 1) * 140 + (gust - 1) * 180), now, 0.8);
+      this.rainGain.gain.setTargetAtTime(rainAmount() * 0.055, now, 0.8);
+
+      if (isNight()) {
+        // daytime birds sleep; on dry non-winter nights, soft distant crickets take their place
+        if (!winter() && !isRain()) {
+          this.cricketTimer -= dt;
+          if (this.cricketTimer <= 0) {
+            this.cricketTimer = 5 + Math.random() * 7;
+            this.cricket();
+          }
+        }
+        return;
+      }
+
       if (birdsong) {
         this.birdTimer -= dt;
         if (this.birdTimer <= 0) {
           const all = [...this.calls.values()];
+          const pace = isRain() ? 1.9 : isDawn() ? 0.75 : 1;
           if (all.length) {
             // somewhere off in the trees
-            this.birdTimer = 9 + Math.random() * 11;
+            this.birdTimer = (9 + Math.random() * 11) * pace;
             const side = Math.random() * 1.6 - 0.8;
-            this.play(all[Math.floor(Math.random() * all.length)], AMBIENT_CALL, side, side);
+            this.play(all[Math.floor(Math.random() * all.length)], AMBIENT_CALL * (isRain() ? 0.65 : 1), side, side);
           } else {
-            this.birdTimer = 5 + Math.random() * 9;
+            this.birdTimer = (5 + Math.random() * 9) * pace;
             this.bird();
           }
         }
+      }
+    });
+  }
+
+  /** Soft distant cricket trill on dry nights. */
+  private cricket() {
+    const ctx = this.ctx!;
+    const base = 4150 + Math.random() * 450;
+    const pulses = 3 + Math.floor(Math.random() * 3);
+    const side = Math.random() * 1.6 - 0.8;
+    for (let i = 0; i < pulses; i++) {
+      const t = ctx.currentTime + i * 0.055;
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = base;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.011, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.042);
+      const pan = this.panner(side, side, 0);
+      if (pan) link(o, g, pan, this.master);
+      else link(o, g, this.master);
+      g.connect(this.reverbSend);
+      o.start(t);
+      o.stop(t + 0.048);
+    }
+  }
+
+  /** Warm, hollow night-owl hoot ("hoo… hoo-hoo"), gently panned toward its perch. */
+  owlHoot(side = 0) {
+    this.safely(() => {
+      const ctx = this.ctx;
+      if (!ctx) return;
+      const base = 365 + (Math.random() - 0.5) * 24;
+      const notes: [number, number, number, number][] = [
+        [0, 0.52, base, 0.06],
+        [0.72, 0.24, base * 0.96, 0.045],
+        [1.04, 0.68, base * 0.91, 0.058],
+      ];
+      for (const [delay, dur, freq, amp] of notes) {
+        const t = ctx.currentTime + delay;
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(freq, t);
+        o.frequency.exponentialRampToValueAtTime(freq * 0.94, t + dur);
+        const h2 = ctx.createOscillator();
+        h2.type = 'sine';
+        h2.frequency.setValueAtTime(freq * 2, t);
+        const h2g = ctx.createGain();
+        h2g.gain.value = 0.1;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(amp, t + 0.08);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(g);
+        link(h2, h2g, g);
+        const pan = this.panner(side, side, 0);
+        if (pan) link(g, pan, this.master);
+        else g.connect(this.master);
+        g.connect(this.reverbSend);
+        o.start(t);
+        h2.start(t);
+        o.stop(t + dur + 0.06);
+        h2.stop(t + dur + 0.06);
       }
     });
   }
@@ -397,6 +500,38 @@ export class Sound {
       this.burst(1100, 0.16, 0.14, 0);
       this.burst(950, 0.18, 0.12, 0.32);
       this.tone(392, 0.9, 0.035, 'sine', 0.15, 0.7);
+    });
+  }
+
+  /** Crisp brass tooth engagement tick on the bronze mill tier. */
+  gearTick() {
+    this.safely(() => {
+      this.tone(880, 0.09, 0.032, 'triangle', 0, 0.25);
+      this.tone(1760, 0.06, 0.014, 'sine', 0, 0.2);
+    });
+  }
+
+  /** Warm chime when a step lands on the bronze mill beat. */
+  gearChime() {
+    this.safely(() => {
+      this.tone(587.33, 0.38, 0.045, 'sine', 0, 0.65);
+      this.tone(880, 0.42, 0.032, 'sine', 0.04, 0.7);
+    });
+  }
+
+  /** Gentle steam sigh when the boiler kicks in for a free glide. */
+  steamRelease() {
+    this.safely(() => {
+      this.burst(1450, 0.65, 0.16, 0);
+      this.tone(440, 0.75, 0.024, 'sine', 0.05, 0.8);
+    });
+  }
+
+  /** Quiet creak of a hemp knot loosening a fraction. */
+  ropeLoosen() {
+    this.safely(() => {
+      this.burst(720, 0.14, 0.1, 0);
+      this.tone(293.66, 0.6, 0.032, 'triangle', 0.04, 0.6);
     });
   }
 

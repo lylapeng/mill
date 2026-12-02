@@ -274,7 +274,13 @@ export class CanvasUi implements GameUi {
     this.queue.push({ kind: 'tier', label: `${kind === 'mill' ? '磨' : '景'}　第${ORDINAL[tier]}档`, name, line });
   }
 
-  prompt(v: boolean) {
+  private promptMode: 'mirage' | 'dream' = 'mirage';
+
+  prompt(v: boolean, mode: 'mirage' | 'dream' = 'mirage') {
+    if (v && mode !== this.promptMode) {
+      this.promptMode = mode;
+      this.dirty = true;
+    }
     this.promptFade.set(v ? 1 : 0);
   }
 
@@ -1019,20 +1025,23 @@ export class CanvasUi implements GameUi {
     const { ctx, w, h } = this;
     const k = easeInOut(this.promptFade.value);
     ctx.globalAlpha = k;
+    const isDream = this.promptMode === 'dream';
+    const promptLine = isDream ? TEXT.dreamPrompt : TEXT.miragePrompt;
+    const actionLabel = isDream ? TEXT.touchDreamAction : TEXT.touchMirageAction;
     // portrait: above the horizon, clear of the cards (the neck fills the middle below it)
     const y = (this.portrait ? this.noticeY || h * 0.4 : h * 0.22) + (1 - k) * 10;
-    this.text(TEXT.miragePrompt, w / 2, y, { size: this.fsL, track: TRACK_L, color: INK_2, align: 'center' });
+    this.text(promptLine, w / 2, y, { size: this.fsL, track: TRACK_L, color: INK_2, align: 'center' });
     const breathe = 1 - 0.45 * (0.5 - 0.5 * Math.cos((this.t / 2.4) * Math.PI * 2));
     ctx.globalAlpha = k * breathe;
     // one-handed, the button waits above the hooves, within the thumb's reach
     let bx = w / 2, by = y + 48;
     if (this.hand !== 'both') {
       const f = this.hoof();
-      const half = this.pillWidth(TEXT.touchMirageAction) / 2;
+      const half = this.pillWidth(actionLabel) / 2;
       bx = Math.max(this.safe.left + this.pad + half, Math.min(w - this.safe.right - this.pad - half, f.x));
       by = f.cy - f.r - 16 - 16 - 44;
     }
-    this.pill(TEXT.touchMirageAction, bx, by, this.promptFade.target > 0 ? () => this.onDash() : null, GOLD, GOLD_SOFT);
+    this.pill(actionLabel, bx, by, this.promptFade.target > 0 ? () => this.onDash() : null, GOLD, GOLD_SOFT);
     ctx.globalAlpha = 1;
   }
 

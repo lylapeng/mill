@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {
   ANIMALS, ECONOMY, LEVELS_PER_TIER, MAX_LEVEL, MILL_TIERS, MIRAGE, RHYTHM, SCENE_TIERS, TEXT, WALK_RADIUS,
   WINTER_SCENE_LINES, WINTER_SCENE_TIERS,
-  BIRD, birdStage, fill, freedomChance, millCost, sceneCost, tierOf, yieldPerLap, type AnimalDef,
+  BIRD, birdStage, fill, freedomChance, millCost, sceneCost, tierOf, yieldPerLap, type AnimalDef, type AnimalId,
 } from './config';
 import type { Sound } from './audio';
 import type { Input } from './input';
@@ -10,11 +10,13 @@ import { platform } from './platform';
 import { saveRun, type RunState } from './save';
 import type { GameUi, UpgradeInfo } from './ui-api';
 import { BirdVisit } from './world/bird/visit';
+import { CompanionVisit } from './world/companion';
 import { Rider } from './world/models';
 import { PathTuft } from './world/tuft';
 import type { Yard } from './world/yard';
 import { clamp, damp, fitFov, smoothstep } from './util';
 import { winter } from './season';
+import { isDawn, isDusk, isMist, isNight, isRain, isWind } from './atmosphere';
 
 const sceneTiers = () => (winter() ? WINTER_SCENE_TIERS : SCENE_TIERS);
 
@@ -35,6 +37,8 @@ interface Dash {
   lastPullAt: number;
   wearBefore: number;
   wearAfter: number;
+  oxSteady: boolean;
+  horseSprint: boolean;
 }
 
 const DASH_OUT = 0.95;
@@ -61,6 +65,7 @@ export class MillGame {
   readonly animal: AnimalDef;
   private rider: Rider;
   readonly bird: BirdVisit;
+  readonly companion = new CompanionVisit();
   private tuft = new PathTuft();
   private speed = 0;
   private combo = 0;
@@ -102,6 +107,20 @@ export class MillGame {
   private donkeyStubborn = 0;
   private donkeyWait = 0;
   private stubbornCharge = 0;
+  /** bronze mill gear beat window & steam/star mill auto-glide */
+  private gearWindow = 0;
+  private gearBeatIndex = -1;
+  private steamCharge = 0;
+  private steamGlide = 0;
+  /** returning freed companion state */
+  private companionTimer = 70;
+  private companionSlowT = 0;
+  /** daydream prompt state (only for players who have reached freedom at least once) */
+  private dreamTimer = 55;
+  private dreamPromptT = 0;
+  /** quiet arrival toast describing today's yard atmosphere */
+  private arrivalTimer = 2.2;
+  private arrivalShown = false;
 
   private tmpLook = new THREE.Vector3();
   private tmpPos = new THREE.Vector3();
@@ -113,6 +132,8 @@ export class MillGame {
     private input: Input,
     readonly run: RunState,
     private onFreedom: (run: RunState) => void,
+    private freed: AnimalId[] = [],
+    private onDaydream?: () => void,
   ) {
     this.animal = ANIMALS[run.animal];
     this.rider = new Rider(run.animal);
@@ -128,11 +149,26 @@ export class MillGame {
         this.run.birdGifts = (this.run.birdGifts ?? 0) + 1;
         if (this.mirageState === 'waiting') this.mirageTimer = Math.max(4, this.mirageTimer - 18);
         const name = TEXT.birdNames[sp] ?? '小鸟';
-        this.ui.toast(fill(TEXT.birdSang, { bird: name }), 3.6);
+        if (this.animal.id === 'stag') {
+          this.run.ropeWear = clamp((this.run.ropeWear ?? 0) + 0.045);
+          this.sound.ropeLoosen();
+          this.ui.toast(fill(TEXT.stagBirdLoosen, { bird: name }), 3.8);
+        } else {
+          this.ui.toast(fill(TEXT.birdSang, { bird: name }), 3.6);
+        }
         saveRun(this.run);
       }
     };
+    this.companion.onLeave = (angle, loosened) => {
+      if (!this.tuft.shown && this.grazeT <= 0 && (!loosened || Math.random() < 0.5)) {
+        this.tuftSpawnAngle = this.run.angle;
+        this.tuft.spawn(angle, 'hay');
+        this.tuftStopT = 0;
+        this.ui.toast(TEXT.companionHay, 3.4);
+      }
+    };
     yard.scene.add(this.bird.group);
+    yard.scene.add(this.companion.group);
     yard.scene.add(this.tuft.group);
     yard.setMillLevel(run.millLevel, true);
     yard.setSceneLevel(run.sceneLevel, true);
@@ -144,7 +180,9 @@ export class MillGame {
 
   dispose() {
     this.rider.dispose();
+    this.companion.clear();
     this.yard.scene.remove(this.bird.group);
+    this.yard.scene.remove(this.companion.group);
     this.yard.scene.remove(this.tuft.group);
     this.yard.mirage.opacity = 0;
     this.ui.prompt(false);
@@ -178,15 +216,30 @@ export class MillGame {
       this.ui.stumble();
       return;
     }
-    // horse gallop narrows the rhythm window slightly; grazing widens it
-    const tol = (this.horseGallop ? 0.24 : RHYTHM.tolerance) + (this.grazeBuff > 0 ? 0.08 : 0);
-    if (interval > RHYTHM.maxInterval) this.combo = 0;
+    // horse gallop narrows the rhythm window slightly; grazing and the star mill widen it
+    const millTier = tierOf(this.run.millLevel);
+    const tol = (this.horseGallop ? 0.24 : RHYTHM.tolerance) + (this.grazeBuff > 0 ? 0.08 : 0) + (millTier >= 4 ? 0.08 : 0);
+    if (interval > RHYTHM.maxInterval && this.steamGlide <= 0) this.combo = 0;
     else if (this.lastInterval > 0 && Math.abs(interval - this.lastInterval) / this.lastInterval < tol)
       this.combo = Math.min(RHYTHM.maxCombo, this.combo + 1);
-    else this.combo = Math.max(0, this.combo - 2);
+    else if (this.steamGlide <= 0) this.combo = Math.max(0, this.combo - 2);
     this.lastInterval = interval < RHYTHM.maxInterval ? interval : 0;
     this.lastStepAt = now;
     this.lastSide = side;
+
+    // bronze mill: stepping on the gear engagement beat grinds a pinch of extra fine flour
+    if (millTier === 2 && this.gearWindow > 0) {
+      this.gearWindow = 0;
+      this.combo = Math.min(RHYTHM.maxCombo, this.combo + 1);
+      const bonusFlour = yieldPerLap(this.run.millLevel) * this.animal.strength * 0.08;
+      this.run.flour += bonusFlour;
+      this.lapFlour += bonusFlour;
+      this.sound.gearChime();
+    }
+    // steam & star mills: steady steps build boiler pressure toward a free glide
+    if (millTier >= 3 && this.steamGlide <= 0 && this.combo >= 6) {
+      this.steamCharge = Math.min(1, this.steamCharge + 0.025);
+    }
 
     this.stride = interval > RHYTHM.maxInterval ? 0 : this.stride ? this.stride + (interval - this.stride) * 0.3 : interval;
     // harder to enter than to leave: a hand wavering around one threshold flipped it every second or so
@@ -210,10 +263,22 @@ export class MillGame {
       if (this.dash.phase === 'tug') this.tugPull(this.dash.lastPullSide === 'L' ? 'R' : 'L');
       return;
     }
-    if (!this.promptShown) return;
+    if (!this.promptShown) {
+      if (this.dreamPromptT > 0 && this.onDaydream) {
+        this.dreamPromptT = 0;
+        this.dreamTimer = 115 + Math.random() * 50;
+        this.ui.prompt(false);
+        this.ui.cue('');
+        this.onDaydream();
+      }
+      return;
+    }
+    if (this.dreamPromptT > 0) this.dreamPromptT = 0;
     const cam = this.yard.camera;
     const dir = this.yard.mirage.group.position.clone().sub(cam.position).setY(0).normalize();
     const wear = clamp(this.run.ropeWear ?? 0);
+    const oxSteady = this.animal.id === 'ox' && this.combo >= 14;
+    const horseSprint = (this.animal.id === 'horse' && this.horseGallop) || this.steamGlide > 0;
     this.dash = {
       phase: 'out',
       t: 0,
@@ -226,7 +291,10 @@ export class MillGame {
       lastPullAt: 0,
       wearBefore: wear,
       wearAfter: wear,
+      oxSteady,
+      horseSprint,
     };
+    this.steamGlide = 0;
     this.grazeT = 0;
     this.donkeyStubborn = 0;
     this.ui.prompt(false);
@@ -264,7 +332,8 @@ export class MillGame {
     const sceneBonus = 0.0025 * Math.max(0, this.run.sceneLevel - MIRAGE.unlockSceneLevel);
     const donkeyBonus = this.animal.id === 'donkey' ? 0.012 : 0;
     const chargeBonus = this.stubbornCharge * 0.015;
-    return 0.032 + sceneBonus + 0.045 * peakStrain + donkeyBonus + chargeBonus;
+    const animalBonus = (this.dash?.oxSteady ? 0.012 : 0) + (this.dash?.horseSprint ? 0.012 : 0);
+    return 0.032 + sceneBonus + 0.045 * peakStrain + donkeyBonus + chargeBonus + animalBonus;
   }
 
   private enterFreeDash(d: Dash) {
@@ -318,6 +387,17 @@ export class MillGame {
     );
   }
 
+  /** Called by App when the 15-second misty grassland daydream fades back to the mill. */
+  wakeFromDream() {
+    this.lastStepAt = platform.now();
+    this.grazeBuff = Math.max(this.grazeBuff, 16);
+    this.run.ropeWear = clamp((this.run.ropeWear ?? 0) + 0.025);
+    this.sound.ropeLoosen();
+    this.ui.toast(TEXT.dreamWake, 3.6);
+    this.refreshHud();
+    saveRun(this.run);
+  }
+
   private unlockMirage() {
     if (this.mirageState !== 'locked') return;
     this.mirageState = 'waiting';
@@ -347,7 +427,9 @@ export class MillGame {
     if (this.done) return;
 
     this.updateMirage(dt);
+    this.updateDaydream(dt);
     this.updateTuft(dt, time);
+    this.updateCompanion(dt);
     this.updateDonkey(dt);
     this.updateCue();
 
@@ -360,6 +442,13 @@ export class MillGame {
       speed01,
       this.animal.id === 'stag',
     );
+    if (!this.arrivalShown && !this.dash) {
+      this.arrivalTimer -= dt;
+      if (this.arrivalTimer <= 0) {
+        this.arrivalShown = true;
+        this.ui.toast(this.arrivalLine(), 4.2);
+      }
+    }
     this.sound.ambience(
       speed01, Math.min(4, (this.run.sceneLevel - 1) / 4),
       this.run.sceneLevel >= BIRD.nearSceneLevel, dt,
@@ -375,15 +464,19 @@ export class MillGame {
 
   private walk(dt: number) {
     if (this.grazeT > 0) this.grazeT = Math.max(0, this.grazeT - dt);
+    if (this.gearWindow > 0) this.gearWindow = Math.max(0, this.gearWindow - dt);
+    if (this.steamGlide > 0) this.steamGlide = Math.max(0, this.steamGlide - dt);
 
     const tier = tierOf(this.run.millLevel);
     const assistTier = Math.max(0, tier - 2); // steam and star tiers help push
-    const floor = this.grazeT > 0 ? 0 : this.maxSpeed() * ECONOMY.autoAssistPerTier * assistTier * 2;
+    const baseFloor = this.maxSpeed() * ECONOMY.autoAssistPerTier * assistTier * 2;
+    const glideFloor = this.steamGlide > 0 ? this.maxSpeed() * 0.88 : 0;
+    const floor = this.grazeT > 0 ? 0 : Math.max(baseFloor, glideFloor);
     // ox enters a steady low-drag glide once its rhythm settles
     const oxGlide = this.animal.id === 'ox' && this.combo >= 14;
     const drag = this.grazeT > 0 ? 6 : this.animal.drag * (oxGlide ? 0.45 : 1) * (this.donkeyStubborn > 0 ? 1.35 : 1) * (this.horseGallop ? GALLOP_GLIDE : 1);
     this.speed *= Math.exp(-drag * dt);
-    if (this.speed < floor) this.speed = damp(this.speed, floor, 1.5, dt);
+    if (this.speed < floor) this.speed = damp(this.speed, floor, this.steamGlide > 0 ? 4 : 1.5, dt);
 
     const dTheta = (this.speed * dt) / WALK_RADIUS;
     const before = Math.floor(this.run.angle / (Math.PI * 2));
@@ -398,12 +491,38 @@ export class MillGame {
       this.lapFlour = 0;
     }
 
-    // letting go ends the gallop at once: the horse still stops fast
-    if (this.horseGallop && platform.now() - this.lastStepAt > 0.75) this.horseGallop = false;
+    // bronze mill: four gear teeth engage per lap
+    if (tier === 2 && this.speed > 0.25 && this.grazeT <= 0) {
+      const beat = Math.floor(this.run.angle / (Math.PI / 2));
+      if (this.gearBeatIndex >= 0 && beat > this.gearBeatIndex) {
+        this.gearWindow = 0.42;
+        this.sound.gearTick();
+      }
+      this.gearBeatIndex = beat;
+    } else {
+      this.gearBeatIndex = -1;
+    }
+
+    // steam & star mills: steady walking fills boiler pressure, then triggers a free glide
+    if (tier >= 3 && this.steamGlide <= 0 && this.grazeT <= 0) {
+      if (this.combo >= 6 && this.speed > 0.4) {
+        this.steamCharge = Math.min(1, this.steamCharge + dt * 0.032);
+        if (this.steamCharge >= 1) {
+          this.steamCharge = 0;
+          this.steamGlide = tier >= 4 ? 6.0 : 5.2;
+          this.sound.steamRelease();
+        }
+      } else {
+        this.steamCharge = Math.max(0, this.steamCharge - dt * 0.04);
+      }
+    }
+
+    // letting go ends the gallop at once: the horse still stops fast (unless on steam glide)
+    if (this.horseGallop && this.steamGlide <= 0 && platform.now() - this.lastStepAt > 0.75) this.horseGallop = false;
     this.gallopMix = damp(this.gallopMix, this.horseGallop ? 1 : 0, 3, dt);
 
-    // the cadence fades if you stop
-    if (platform.now() - this.lastStepAt > RHYTHM.maxInterval * 1.5 && this.combo > 0) {
+    // the cadence fades if you stop (preserved during a steam/star glide)
+    if (this.steamGlide <= 0 && platform.now() - this.lastStepAt > RHYTHM.maxInterval * 1.5 && this.combo > 0) {
       this.combo = 0;
       this.horseGallop = false;
       this.ui.cadence(0);
@@ -417,14 +536,14 @@ export class MillGame {
 
   private updateTuft(dt: number, time: number) {
     this.tuft.update(dt, time);
-    if (this.dash || this.run.sceneLevel < TUFT_UNLOCK_SCENE) return;
+    if (this.dash) return;
 
     if (!this.tuft.shown) {
-      if (this.grazeT > 0) return;
-      this.tuftTimer -= dt;
+      if (this.grazeT > 0 || this.run.sceneLevel < TUFT_UNLOCK_SCENE) return;
+      this.tuftTimer -= dt * (isRain() ? 1.3 : 1);
       if (this.tuftTimer <= 0 && this.mirageState !== 'showing') {
         this.tuftSpawnAngle = this.run.angle;
-        this.tuft.spawn(this.run.angle + 1.45);
+        this.tuft.spawn(this.run.angle + 1.45, 'grass');
         this.tuftStopT = 0;
       }
       return;
@@ -450,15 +569,58 @@ export class MillGame {
       if (this.tuftStopT >= 0.25) {
         this.tuftStopT = 0;
         this.grazeT = 1.85;
-        this.grazeBuff = 18;
+        const isHay = this.tuft.kind === 'hay';
+        this.grazeBuff = isHay ? 26 : 18;
         this.tuftTimer = 48 + Math.random() * 34;
         this.run.tuftsEaten = (this.run.tuftsEaten ?? 0) + 1;
         this.sound.graze();
-        this.ui.toast(TEXT.tuftEaten, 3.2);
+        this.ui.toast(isHay ? TEXT.hayEaten : TEXT.tuftEaten, 3.4);
         saveRun(this.run);
       }
     } else {
       this.tuftStopT = Math.max(0, this.tuftStopT - dt * 2);
+    }
+  }
+
+  private updateCompanion(dt: number) {
+    this.companion.update(dt, this.run.angle);
+    if (this.dash) return;
+
+    if (!this.companion.active) {
+      if (!this.freed.length || this.mirageState === 'showing' || this.speed < 0.25) return;
+      this.companionTimer -= dt;
+      if (this.companionTimer <= 0) {
+        const kind = this.companion.pickKind(this.freed, this.animal.id);
+        if (kind) {
+          // appear ahead along the circle so the player walks right toward it as it reaches the fence
+          const angle = this.run.angle + 1.05 + Math.random() * 0.45;
+          this.companion.spawn(angle, kind);
+          this.companionSlowT = 0;
+          this.ui.toast(fill(TEXT.companionArrive, { name: ANIMALS[kind].name }), 3.6);
+        }
+        // more frequent when multiple animals have already reached the grassland
+        const base = Math.max(95, 145 - this.freed.length * 10);
+        this.companionTimer = base + Math.random() * 50;
+      }
+      return;
+    }
+
+    if (this.companion.watching && !this.companion.loosened) {
+      const near = Math.abs(angleDiff(this.run.angle, this.companion.angle)) < 0.7;
+      const slow = this.speed < this.maxSpeed() * 0.48;
+      if (near && slow) {
+        this.companionSlowT += dt;
+        if (this.companionSlowT >= 0.55) {
+          this.companion.loosened = true;
+          this.companionSlowT = 0;
+          this.run.ropeWear = clamp((this.run.ropeWear ?? 0) + 0.045);
+          this.sound.ropeLoosen();
+          this.ui.toast(TEXT.companionLoosen, 3.6);
+          saveRun(this.run);
+        }
+      } else {
+        this.companionSlowT = Math.max(0, this.companionSlowT - dt * 1.5);
+      }
     }
   }
 
@@ -492,16 +654,31 @@ export class MillGame {
     }
   }
 
+  private arrivalLine() {
+    const a = TEXT.atmosphere;
+    if (isRain()) return winter() ? a.snowFlurry : a.rain;
+    if (isMist()) return a.mist;
+    if (isWind()) return a.wind;
+    if (isNight()) return this.run.sceneLevel >= 4 ? a.nightLamp : a.night;
+    if (isDawn()) return a.dawn;
+    if (isDusk()) return a.dusk;
+    return a.afternoon;
+  }
+
   private updateCue() {
     if (this.dash || this.promptShown) {
       this.ui.cue('');
       return;
     }
     const nearTuft = this.tuft.shown && this.grazeT <= 0 && Math.abs(angleDiff(this.run.angle, this.tuft.angle)) < 0.55;
-    if (nearTuft) return this.ui.cue(TEXT.tuftCue);
+    if (nearTuft) return this.ui.cue(this.tuft.kind === 'hay' ? TEXT.hayCue : TEXT.tuftCue);
+    const nearCompanion = this.companion.watching && !this.companion.loosened && Math.abs(angleDiff(this.run.angle, this.companion.angle)) < 0.7;
+    if (nearCompanion) return this.ui.cue(TEXT.companionCue);
     if (this.donkeyStubborn > 0) return this.ui.cue(TEXT.donkeyStubbornCue);
     const speed01 = clamp(this.speed / this.animal.maxSpeed);
     if (this.bird.perched && this.animal.id !== 'stag' && speed01 > 0.45) return this.ui.cue(TEXT.birdQuietCue);
+    if (this.steamGlide > 0) return this.ui.cue(tierOf(this.run.millLevel) >= 4 ? TEXT.starGlideCue : TEXT.steamGlideCue);
+    if (this.gearWindow > 0 && tierOf(this.run.millLevel) === 2) return this.ui.cue(TEXT.gearCue);
     if (this.horseGallop) return this.ui.cue(TEXT.horseGallopCue);
     if (this.animal.id === 'ox' && this.combo >= 14) return this.ui.cue(TEXT.oxGlideCue);
     this.ui.cue('');
@@ -528,6 +705,13 @@ export class MillGame {
     if (this.grazeT > 0 && this.glance <= 0 && mouseYaw === 0) target = -0.25;
     // the donkey glances outward past the fence when feeling stubborn
     else if (this.donkeyStubborn > 0 && this.glance <= 0 && mouseYaw === 0) target = -0.38;
+    // a returning freed companion outside the fence gently draws the eye once it wanders close
+    else if (this.companion.inView && this.glance <= 0 && mouseYaw === 0) {
+      const dx = this.companion.pos.x - cam.position.x, dz = this.companion.pos.z - cam.position.z;
+      const ahead = -Math.sin(a) * dx + Math.cos(a) * dz;
+      const inward = -Math.cos(a) * dx - Math.sin(a) * dz;
+      if (ahead > -1.5) target = clamp(Math.atan2(inward, Math.max(0.5, ahead)), -1.15, HEAD_YAW);
+    }
     // a visiting bird draws the eye, unless the player is already looking somewhere
     const watching = this.glance <= 0 && mouseYaw === 0 && this.bird.here && this.grazeT <= 0;
     if (watching) {
@@ -552,6 +736,33 @@ export class MillGame {
     if (Math.abs(cam.fov - fov) > 0.01) {
       cam.fov = damp(cam.fov, fov, 3, dt);
       cam.updateProjectionMatrix();
+    }
+  }
+
+  private updateDaydream(dt: number) {
+    if (!this.freed.length || !this.onDaydream) return;
+    if (this.dash || this.promptShown || this.mirageState === 'showing') {
+      if (this.dreamPromptT > 0) {
+        this.dreamPromptT = 0;
+        if (!this.promptShown) this.ui.prompt(false);
+      }
+      return;
+    }
+    if (this.dreamPromptT > 0) {
+      this.dreamPromptT -= dt;
+      if (this.dreamPromptT <= 0) {
+        this.dreamPromptT = 0;
+        this.dreamTimer = 95 + Math.random() * 55;
+        this.ui.prompt(false);
+      }
+      return;
+    }
+    if (this.grazeT > 0 || this.combo < 4 || this.speed < 0.35) return;
+    this.dreamTimer -= dt;
+    if (this.dreamTimer <= 0) {
+      this.dreamPromptT = 14;
+      this.ui.prompt(true, 'dream');
+      this.sound.mirageAppear();
     }
   }
 
@@ -590,7 +801,12 @@ export class MillGame {
     this.ui.mirageHint(facing ? 0 : side, env);
     if (show !== this.promptShown) {
       this.promptShown = show;
-      this.ui.prompt(show);
+      if (show) {
+        this.dreamPromptT = 0;
+        this.ui.prompt(true, 'mirage');
+      } else if (this.dreamPromptT <= 0) {
+        this.ui.prompt(false);
+      }
     }
 
     if (t > fadeIn + hold + fadeOut) {
@@ -621,12 +837,17 @@ export class MillGame {
       if (d.t >= DASH_OUT) {
         d.phase = 'tug';
         d.t = 0;
+        if (d.horseSprint) {
+          d.strain = 0.28;
+          d.peakStrain = 0.28;
+        }
         this.shake = 0.9;
         this.sound.ropeTight();
-        this.ui.rope(true, 0, d.wearBefore);
+        this.ui.rope(true, d.strain, d.wearBefore);
       }
     } else if (d.phase === 'tug') {
-      d.strain = Math.max(0, d.strain - dt * 0.24);
+      const decay = d.oxSteady ? 0.13 : 0.24;
+      d.strain = Math.max(0, d.strain - dt * decay);
       const previewWear = clamp(d.wearBefore + this.tugWearGain(d.peakStrain) * clamp(d.t / DASH_TUG));
       this.ui.rope(true, d.strain, previewWear);
       out = ROPE + d.strain * 0.65 + Math.sin(d.t * 28) * 0.035 * (0.4 + d.strain);
@@ -714,7 +935,7 @@ export class MillGame {
       tug: this.dash?.phase === 'tug' ? 0.5 + 0.5 * this.dash.strain : 0,
       bird: this.bird.perched ? 1 : 0,
       graze: this.grazeBuff > 0 ? clamp(this.grazeBuff / 6) : 0,
-      glide: this.animal.id === 'ox' && this.combo >= 14 ? 1 : 0,
+      glide: (this.animal.id === 'ox' && this.combo >= 14) || this.steamGlide > 0 ? 1 : 0,
       gallop: this.horseGallop ? 1 : 0,
     };
   }

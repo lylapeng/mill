@@ -57,7 +57,7 @@ export class Director {
       }
       this.switchTo(this.fixed ?? this.pieceFor(), out);
       if (this.current) {
-        if (this.app.screen === 'freedom') this.current.free();
+        if (this.app.screen === 'freedom' || this.app.screen === 'dream') this.current.free();
         const mood = this.app.screen === 'mill' && this.app.game
           ? this.app.game.musicMood
           : { mirage: 0, tug: 0, bird: 0, graze: 0, glide: 0, gallop: 0 };
@@ -70,7 +70,7 @@ export class Director {
 
   private pieceFor(): Preset | null {
     const app = this.app;
-    if (app.screen === 'freedom') return winter() ? auroraA : caoyuan;
+    if (app.screen === 'freedom' || app.screen === 'dream') return winter() ? auroraA : caoyuan;
     let level = app.game?.run.sceneLevel;
     if (level === undefined) level = this.titleLevel ??= loadRun()?.sceneLevel ?? 1;
     else this.titleLevel = null;

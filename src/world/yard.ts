@@ -96,6 +96,11 @@ export class Yard {
     this.mill.setLevel(level, instant);
   }
 
+  /** Re-apply the palette after changing time of day or weather (previews / dev). */
+  refreshAtmosphere() {
+    this.applyPalette();
+  }
+
   private applyPalette() {
     const p = samplePalette(this.t, this.palette);
     this.sky.apply(p, SUN_AZIMUTH);

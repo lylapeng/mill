@@ -45,11 +45,12 @@ function thresholdFor(rand: () => number, from: number, to: number) {
   return level - 1 + rand() * 0.5;
 }
 
-function addSway(material: THREE.MeshStandardMaterial, time: { value: number }, amount: number) {
+function addSway(material: THREE.MeshStandardMaterial, time: { value: number }, wind: { value: number }, amount: number) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = time;
+    shader.uniforms.uWind = wind;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uWind;')
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
@@ -59,8 +60,10 @@ function addSway(material: THREE.MeshStandardMaterial, time: { value: number }, 
           vec2 seed = vec2(0.0);
         #endif
         float bend = max(position.y, 0.0);
-        transformed.x += sin(uTime * 1.7 + seed.x * 0.7 + seed.y * 0.3) * ${amount.toFixed(3)} * bend;
-        transformed.z += cos(uTime * 1.3 + seed.y * 0.6) * ${(amount * 0.6).toFixed(3)} * bend;`,
+        float wFreq = 1.0 + (uWind - 1.0) * 0.45;
+        float lean = max(0.0, uWind - 1.0) * 0.35;
+        transformed.x += (sin(uTime * 1.7 * wFreq + seed.x * 0.7 + seed.y * 0.3) * uWind + lean) * ${amount.toFixed(3)} * bend;
+        transformed.z += cos(uTime * 1.3 * wFreq + seed.y * 0.6) * ${(amount * 0.6).toFixed(3)} * uWind * bend;`,
       );
   };
 }
@@ -68,6 +71,7 @@ function addSway(material: THREE.MeshStandardMaterial, time: { value: number }, 
 export class Land {
   readonly group = new THREE.Group();
   private readonly time = { value: 0 };
+  private readonly wind = { value: 1 };
   private shown = 1;
   private target = 1;
   private lastWritten = -1;
@@ -226,7 +230,7 @@ export class Land {
       }
     }
     const crownMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 });
-    addSway(crownMat, this.time, this.snowy ? 0.015 : 0.03);
+    addSway(crownMat, this.time, this.wind, this.snowy ? 0.015 : 0.03);
     if (this.snowy) addSnow(crownMat);
     this.crowns = new THREE.InstancedMesh(this.snowy ? pineGeometry() : crownGeometry(), crownMat, this.crownItems.length);
     this.crowns.castShadow = true;
@@ -251,7 +255,7 @@ export class Land {
     }
     const geo = mergeGeometries(blades);
     const mat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.85 });
-    addSway(mat, this.time, 0.12);
+    addSway(mat, this.time, this.wind, 0.12);
 
     const count = 2600;
     for (let i = 0; i < count; i++) {
@@ -283,7 +287,7 @@ export class Land {
     stem.translate(0, 0.1, 0);
     const geo = mergeGeometries([head, stem]);
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.6, flatShading: true });
-    addSway(mat, this.time, 0.08);
+    addSway(mat, this.time, this.wind, 0.08);
     const count = 1600;
     for (let i = 0; i < count; i++) {
       const a = rand() * Math.PI * 2;
@@ -409,6 +413,7 @@ export class Land {
     if (this.crowns.instanceColor) this.crowns.instanceColor.needsUpdate = true;
 
     this.windowMat.emissiveIntensity = p.lamp * 2.2;
+    this.wind.value = p.wind;
   }
 
   update(dt: number, time: number) {

@@ -20,6 +20,7 @@ uniform vec3 uSunColor;
 uniform vec3 uCloudTint;
 uniform float uCloudCover;
 uniform float uTime;
+uniform float uWind;
 uniform float uStars;
 uniform float uAurora;
 varying vec3 vDir;
@@ -76,7 +77,7 @@ void main() {
   }
 
   if (d.y > 0.0) {
-    vec2 uv = d.xz / (d.y + 0.15) * 1.1 + vec2(uTime * 0.0035, uTime * 0.0012);
+    vec2 uv = d.xz / (d.y + 0.15) * 1.1 + vec2(uTime * 0.0035 * uWind, uTime * 0.0012 * uWind);
     float n = fbm(uv * 1.7);
     float m = smoothstep(1.0 - uCloudCover, 1.0 - uCloudCover + 0.3, n);
     m *= smoothstep(0.0, 0.18, d.y);
@@ -110,6 +111,7 @@ export class Sky {
         uCloudTint: { value: new THREE.Color() },
         uCloudCover: { value: 0.5 },
         uTime: { value: 0 },
+        uWind: { value: 1 },
         uStars: { value: 0 },
         uAurora: { value: 0 },
       },
@@ -126,8 +128,9 @@ export class Sky {
     u.uSunColor.value.copy(p.sun);
     u.uCloudTint.value.copy(p.cloudTint);
     u.uCloudCover.value = p.cloudCover;
+    u.uWind.value = p.wind;
     u.uAurora.value = p.aurora;
-    u.uStars.value = Math.max(u.uStars.value, p.aurora);
+    u.uStars.value = Math.max(p.stars, p.aurora);
     const el = THREE.MathUtils.degToRad(p.sunElevation);
     this.sunDir.set(Math.cos(el) * Math.cos(sunAzimuth), Math.sin(el), Math.cos(el) * Math.sin(sunAzimuth));
   }

@@ -9,12 +9,14 @@ const moteVert = /* glsl */ `
 uniform float uTime;
 uniform float uSize;
 uniform float uPixelRatio;
+uniform float uWind;
 attribute vec4 aSeed;
 varying float vBlink;
 void main() {
   vec3 p = position;
-  float t = uTime * (0.15 + aSeed.x * 0.2);
-  p.x += sin(t + aSeed.y * 6.28) * 1.6;
+  float t = uTime * (0.15 + aSeed.x * 0.2) * (0.7 + 0.3 * uWind);
+  p.x += sin(t + aSeed.y * 6.28) * 1.6 + uTime * max(0.0, uWind - 1.0) * 0.7;
+  p.x = mod(p.x + 26.0, 52.0) - 26.0;
   p.z += cos(t * 0.8 + aSeed.z * 6.28) * 1.6;
   p.y += sin(t * 1.3 + aSeed.w * 6.28) * 0.5;
   vBlink = 0.5 + 0.5 * sin(uTime * (1.2 + aSeed.x * 2.0) + aSeed.y * 40.0);
@@ -38,13 +40,14 @@ void main() {
 const petalVert = /* glsl */ `
 uniform float uTime;
 uniform float uPixelRatio;
+uniform float uWind;
 attribute vec4 aSeed;
 varying float vSpin;
 void main() {
   vec3 p = position;
   float fall = mod(p.y - uTime * (0.35 + aSeed.x * 0.3), 9.0);
   p.y = fall;
-  p.x += sin(uTime * 0.7 + aSeed.y * 6.28) * 1.2 + uTime * 0.25;
+  p.x += sin(uTime * 0.7 + aSeed.y * 6.28) * 1.2 + uTime * 0.25 * uWind;
   p.z += cos(uTime * 0.5 + aSeed.z * 6.28) * 1.0;
   p.x = mod(p.x + 26.0, 52.0) - 26.0;
   vSpin = uTime * (1.0 + aSeed.w * 2.0) + aSeed.y * 6.28;
@@ -106,7 +109,46 @@ void main() {
   gl_FragColor = vec4(uColor, a * uOpacity * vFade);
 }`;
 
+// Daily rain shower: thin slanted streaks falling fast through the yard, one draw call.
+const rainVert = /* glsl */ `
+uniform float uTime;
+uniform float uPixelRatio;
+uniform float uAmount;
+uniform float uWind;
+uniform vec3 uCenter;
+attribute vec4 aSeed;
+varying float vFade;
+void main() {
+  if (aSeed.z > uAmount) { gl_PointSize = 0.0; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vec3 p = position;
+  float speed = 10.5 + aSeed.x * 5.0;
+  p.y = mod(p.y - uTime * speed, 14.0);
+  p.x += (14.0 - p.y) * 0.09 * uWind + uTime * 0.45 * uWind;
+  p.xz = uCenter.xz + mod(p.xz - uCenter.xz + 20.0, 40.0) - 20.0;
+  p.y += uCenter.y;
+  vFade = smoothstep(0.0, 0.9, p.y - uCenter.y) * (1.0 - smoothstep(11.5, 14.0, p.y - uCenter.y));
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  gl_PointSize = min(uPixelRatio * (7.0 + aSeed.w * 4.5) * (10.0 / -mv.z), 30.0 * uPixelRatio);
+  gl_Position = projectionMatrix * mv;
+}`;
+
+const rainFrag = /* glsl */ `
+uniform vec3 uColor;
+uniform float uOpacity;
+varying float vFade;
+void main() {
+  vec2 c = gl_PointCoord - 0.5;
+  // subtle wind slant (~7 deg)
+  c = mat2(0.992, 0.122, -0.122, 0.992) * c;
+  float along = 1.0 - smoothstep(0.05, 0.48, abs(c.y));
+  float across = 1.0 - smoothstep(0.0, 0.055, abs(c.x));
+  float a = along * across;
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(uColor, a * uOpacity * vFade);
+}`;
+
 const tmp = new THREE.Color();
+const WHITE = new THREE.Color('#ffffff');
 
 function cloud(count: number, radius: number, yMin: number, yMax: number, seed: number) {
   const rand = mulberry32(seed);
@@ -158,13 +200,49 @@ export class Snowfall {
   }
 }
 
+/** Falling rain streaks, one draw call. */
+export class Rainfall {
+  readonly points: THREE.Points;
+  readonly center = new THREE.Vector3();
+  private material: THREE.ShaderMaterial;
+
+  constructor(time: { value: number }, pixelRatio: { value: number }, wind: { value: number }) {
+    this.material = new THREE.ShaderMaterial({
+      vertexShader: rainVert,
+      fragmentShader: rainFrag,
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uTime: time,
+        uPixelRatio: pixelRatio,
+        uWind: wind,
+        uCenter: { value: this.center },
+        uColor: { value: new THREE.Color() },
+        uOpacity: { value: 0.42 },
+        uAmount: { value: 0 },
+      },
+    });
+    this.points = new THREE.Points(cloud(1400, 20, 0, 14, 47), this.material);
+    this.points.frustumCulled = false;
+    this.points.visible = false;
+  }
+
+  set(color: THREE.Color, amount: number) {
+    this.material.uniforms.uColor.value.copy(color);
+    this.material.uniforms.uAmount.value = amount;
+    this.points.visible = amount > 0.01;
+  }
+}
+
 export class Particles {
   readonly group = new THREE.Group();
   private moteMat: THREE.ShaderMaterial;
   private petalMat: THREE.ShaderMaterial;
   private snow: Snowfall;
+  private rain: Rainfall;
   private time = { value: 0 };
   private pixelRatio = { value: 1 };
+  private wind = { value: 1 };
 
   constructor() {
     this.moteMat = new THREE.ShaderMaterial({
@@ -176,6 +254,7 @@ export class Particles {
       uniforms: {
         uTime: this.time,
         uPixelRatio: this.pixelRatio,
+        uWind: this.wind,
         uSize: { value: 2 },
         uColor: { value: new THREE.Color() },
         uGlow: { value: 0 },
@@ -193,6 +272,7 @@ export class Particles {
       uniforms: {
         uTime: this.time,
         uPixelRatio: this.pixelRatio,
+        uWind: this.wind,
         uColor: { value: new THREE.Color() },
         uOpacity: { value: 0 },
       },
@@ -200,7 +280,8 @@ export class Particles {
     const petals = new THREE.Points(cloud(320, 24, 0, 9, 23), this.petalMat);
     petals.frustumCulled = false;
     this.snow = new Snowfall(this.time, this.pixelRatio);
-    this.group.add(motes, petals, this.snow.points);
+    this.rain = new Rainfall(this.time, this.pixelRatio, this.wind);
+    this.group.add(motes, petals, this.snow.points, this.rain.points);
   }
 
   setPixelRatio(r: number) {
@@ -212,9 +293,11 @@ export class Particles {
     m.uColor.value.copy(p.mote);
     m.uSize.value = p.moteSize;
     m.uGlow.value = p.moteGlow;
+    this.wind.value = p.wind;
     this.petalMat.uniforms.uColor.value.copy(p.blossom);
     this.petalMat.uniforms.uOpacity.value = p.petals * 0.9;
     this.snow.set(tmp.copy(p.snow).lerp(p.hemiSky, 0.15), p.snowfall);
+    this.rain.set(tmp.copy(p.skyHorizon).lerp(WHITE, 0.45), p.rain);
   }
 
   update(time: number) {

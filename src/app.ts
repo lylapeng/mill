@@ -27,7 +27,8 @@ export class App {
   readonly music = new Director(this);
   game: MillGame | null = null;
   freedom: Freedom | null = null;
-  private mode: 'title' | 'mill' | 'freedom' = 'title';
+  private mode: 'title' | 'mill' | 'dream' | 'freedom' = 'title';
+  private dream: { phase: 'in' | 'run' | 'out'; t: number } | null = null;
 
   /** which screen is up (background music picks its piece by it) */
   get screen() {
@@ -72,7 +73,7 @@ export class App {
 
     input.on((intent) => {
       if (intent === 'mute') return this.toggleMute();
-      if (this.mode === 'freedom') {
+      if (this.mode === 'freedom' || (this.mode === 'dream' && this.dream?.phase === 'run')) {
         if (intent === 'dash' || intent === 'tap') this.freedom?.toggleRest();
         return;
       }
@@ -155,9 +156,34 @@ export class App {
     this.ui.hideTitle();
     this.ui.showHud(true);
     this.game?.dispose();
-    this.game = new MillGame(this.yard, this.ui, this.sound, this.input, run, (r) => this.reachFreedom(r));
+    this.dream = null;
+    // previously freed animals leave a faint head start on the rope for subsequent runs
+    if (run.playTime === 0 && (run.ropeWear ?? 0) === 0 && this.meta.freed.length > 0) {
+      run.ropeWear = Math.min(0.18, this.meta.freed.length * 0.06);
+    }
+    this.game = new MillGame(
+      this.yard,
+      this.ui,
+      this.sound,
+      this.input,
+      run,
+      (r) => this.reachFreedom(r),
+      this.meta.freed,
+      () => this.enterDaydream(),
+    );
     this.mode = 'mill';
     saveRun(run);
+  }
+
+  /** Step briefly into a 15-second misty grassland daydream without resetting the current run. */
+  enterDaydream() {
+    if (this.mode !== 'mill' || !this.game) return;
+    this.mode = 'dream';
+    this.dream = { phase: 'in', t: 0 };
+    this.ui.prompt(false);
+    this.ui.cue('');
+    this.ui.mirageHint(0, 0);
+    this.ui.flash(true, 1.1);
   }
 
   reachFreedom(run: RunState) {
@@ -200,7 +226,47 @@ export class App {
     this.time += dt;
     this.music.update(dt);
     const time = this.time;
-    if (this.mode === 'freedom' && this.freedom) {
+    if (this.mode === 'dream' && this.dream && this.game) {
+      this.dream.t += dt;
+      if (this.dream.phase === 'in') {
+        this.yard.update(dt, time);
+        this.bloom.strength = this.yard.bloom;
+        this.renderer.toneMappingExposure = this.yard.exposure;
+        if (this.dream.t >= 1.1) {
+          this.freedom ??= new Freedom(this.input, this.sound);
+          this.freedom.start(this.game.run.animal, this.meta.freed, true);
+          this.resize(this.size.w, this.size.h, this.size.pr);
+          this.renderPass.scene = this.freedom.scene;
+          this.renderPass.camera = this.freedom.camera;
+          this.ui.showHud(false);
+          this.ui.flash(false, 1.6);
+          this.dream = { phase: 'run', t: 0 };
+        }
+      } else if (this.dream.phase === 'run' && this.freedom) {
+        this.freedom.update(dt, time);
+        this.sound.ambience(0, 4, false, dt, 4);
+        this.bloom.strength = this.freedom.bloom;
+        this.renderer.toneMappingExposure = this.freedom.exposure;
+        if (this.dream.t >= 15) {
+          this.ui.flash(true, 1.3);
+          this.dream = { phase: 'out', t: 0 };
+        }
+      } else if (this.dream.phase === 'out' && this.freedom) {
+        this.freedom.update(dt, time);
+        this.sound.ambience(0.45, 2, false, dt, tierOf(this.game.run.millLevel));
+        this.bloom.strength = this.freedom.bloom;
+        this.renderer.toneMappingExposure = this.freedom.exposure;
+        if (this.dream.t >= 1.3) {
+          this.renderPass.scene = this.yard.scene;
+          this.renderPass.camera = this.yard.camera;
+          this.mode = 'mill';
+          this.dream = null;
+          this.ui.showHud(true);
+          this.ui.flash(false, 1.6);
+          this.game.wakeFromDream();
+        }
+      }
+    } else if (this.mode === 'freedom' && this.freedom) {
       this.freedom.update(dt, time);
       this.bloom.strength = this.freedom.bloom;
       this.renderer.toneMappingExposure = this.freedom.exposure;

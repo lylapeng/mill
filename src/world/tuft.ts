@@ -7,30 +7,62 @@ import { clamp, damp, mulberry32 } from '../util';
 // Stopping beside it lets the animal bend down for a bite.
 
 const BLADES = 18;
-const MOTES = 8;
+const MOTES = 12;
+
+const tuftMoteVert = /* glsl */ `
+uniform float uTime;
+attribute float aSeed;
+varying float vFade;
+void main() {
+  vec3 p = position;
+  float life = mod(uTime * (0.22 + aSeed * 0.14) + aSeed * 5.7, 1.0);
+  p.x += sin(uTime * 1.1 + aSeed * 15.0) * 0.05;
+  p.z += cos(uTime * 0.9 + aSeed * 12.0) * 0.05;
+  p.y += life * 0.48;
+  vFade = smoothstep(0.0, 0.25, life) * (1.0 - smoothstep(0.7, 1.0, life));
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  gl_PointSize = min((2.2 + aSeed * 2.2) * (6.0 / max(1.0, -mv.z)), 7.0);
+  gl_Position = projectionMatrix * mv;
+}`;
+
+const tuftMoteFrag = /* glsl */ `
+uniform vec3 uColor;
+uniform float uOpacity;
+varying float vFade;
+void main() {
+  float d = length(gl_PointCoord - 0.5);
+  float a = 1.0 - smoothstep(0.0, 0.5, d);
+  a = a * a * vFade * uOpacity;
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(uColor, a);
+}`;
+
+export type TuftKind = 'grass' | 'hay';
 
 export class PathTuft {
   readonly group = new THREE.Group();
   /** angle on the mill circle where the tuft sits */
   angle = 0;
+  kind: TuftKind = 'grass';
   private active = false;
   private scale = 0;
   private sway = new THREE.Group();
+  private bladeMat: THREE.MeshStandardMaterial;
   private motes: THREE.Points;
-  private moteMat: THREE.PointsMaterial;
-  private basePos = new Float32Array(MOTES * 3);
+  private moteMat: THREE.ShaderMaterial;
+  private readonly snowy = winter();
 
   constructor() {
-    const snowy = winter();
+    const snowy = this.snowy;
     const rand = mulberry32(41);
     const bladeGeo = new THREE.ConeGeometry(0.032, 0.34, 4);
     bladeGeo.translate(0, 0.17, 0);
-    const bladeMat = new THREE.MeshStandardMaterial({
+    this.bladeMat = new THREE.MeshStandardMaterial({
       color: snowy ? '#c9b382' : '#78a852',
       roughness: 0.85,
       flatShading: true,
     });
-    const blades = new THREE.InstancedMesh(bladeGeo, bladeMat, BLADES);
+    const blades = new THREE.InstancedMesh(bladeGeo, this.bladeMat, BLADES);
     blades.castShadow = true;
     const dummy = new THREE.Object3D();
     for (let i = 0; i < BLADES; i++) {
@@ -62,24 +94,30 @@ export class PathTuft {
       }
     }
 
-    // a few gentle floating motes above the tuft
+    // a few gentle floating soft motes above the tuft
     const pos = new Float32Array(MOTES * 3);
+    const seeds = new Float32Array(MOTES);
     for (let i = 0; i < MOTES; i++) {
       const a = rand() * Math.PI * 2;
-      const r = 0.08 + rand() * 0.22;
+      const r = 0.06 + rand() * 0.2;
       pos[i * 3] = Math.cos(a) * r;
-      pos[i * 3 + 1] = 0.18 + rand() * 0.45;
+      pos[i * 3 + 1] = 0.14 + rand() * 0.24;
       pos[i * 3 + 2] = Math.sin(a) * r;
+      seeds[i] = rand();
     }
-    this.basePos.set(pos);
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.moteMat = new THREE.PointsMaterial({
-      color: snowy ? '#f3e7cc' : '#f3d79a',
-      size: 0.045,
+    moteGeo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    this.moteMat = new THREE.ShaderMaterial({
+      vertexShader: tuftMoteVert,
+      fragmentShader: tuftMoteFrag,
       transparent: true,
-      opacity: 0.65,
       depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uColor: { value: new THREE.Color(snowy ? '#f3e7cc' : '#f3d79a') },
+        uOpacity: { value: 0 },
+      },
     });
     this.motes = new THREE.Points(moteGeo, this.moteMat);
     this.group.add(this.sway, this.motes);
@@ -91,8 +129,11 @@ export class PathTuft {
   }
 
   /** Place the tuft slightly outside the animal's hooves so it sits cleanly in view. */
-  spawn(angle: number) {
+  spawn(angle: number, kind: TuftKind = 'grass') {
     this.angle = angle;
+    this.kind = kind;
+    this.bladeMat.color.set(kind === 'hay' ? '#dfb968' : this.snowy ? '#c9b382' : '#78a852');
+    (this.moteMat.uniforms.uColor.value as THREE.Color).set(kind === 'hay' ? '#ffe49e' : this.snowy ? '#f3e7cc' : '#f3d79a');
     const r = WALK_RADIUS + 0.55;
     this.group.position.set(Math.cos(angle) * r, 0, Math.sin(angle) * r);
     this.group.rotation.y = angle;
@@ -117,16 +158,7 @@ export class PathTuft {
     this.group.scale.setScalar(clamp(this.scale, 0.001, 1));
     this.sway.rotation.z = Math.sin(time * 2.1 + this.angle) * 0.08;
     this.sway.rotation.x = Math.cos(time * 1.6) * 0.05;
-
-    const attr = this.motes.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const arr = attr.array as Float32Array;
-    for (let i = 0; i < MOTES; i++) {
-      const ph = time * 1.4 + i * 1.3;
-      arr[i * 3] = this.basePos[i * 3] + Math.sin(ph) * 0.05;
-      arr[i * 3 + 1] = this.basePos[i * 3 + 1] + ((time * 0.14 + i * 0.17) % 0.45);
-      arr[i * 3 + 2] = this.basePos[i * 3 + 2] + Math.cos(ph * 0.9) * 0.05;
-    }
-    attr.needsUpdate = true;
-    this.moteMat.opacity = 0.65 * this.scale;
+    this.moteMat.uniforms.uTime.value = time;
+    this.moteMat.uniforms.uOpacity.value = 0.72 * this.scale;
   }
 }

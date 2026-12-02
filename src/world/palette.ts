@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp } from '../util';
 import { winter } from '../season';
+import { isNight, timeOfDay, weather, windStrength } from '../atmosphere';
 
 // One palette per scene tier. The world blends between neighbours, so each
 // scene level shifts the mood a little instead of jumping every fourth level.
@@ -45,6 +46,8 @@ interface PaletteDef {
   lamp?: number;
   /** 0..1 northern lights (and stars) in the sky */
   aurora?: number;
+  /** 0..1 stars in the sky */
+  stars?: number;
 }
 
 const DEFS: PaletteDef[] = [
@@ -149,6 +152,7 @@ const COLOR_KEYS = [
 const NUMBER_KEYS = [
   'sunElevation', 'sunIntensity', 'hemiIntensity', 'fogNear', 'fogFar', 'cloudCover', 'lushness',
   'blossomMix', 'moteSize', 'moteGlow', 'petals', 'bloom', 'exposure', 'snowCover', 'snowfall', 'lamp', 'aurora',
+  'stars', 'rain', 'wind',
 ] as const;
 
 type ColorKey = (typeof COLOR_KEYS)[number];
@@ -157,7 +161,10 @@ export type Palette = Record<ColorKey, THREE.Color> & Record<NumberKey, number>;
 
 const parse = (defs: PaletteDef[]) =>
   defs.map((d) => {
-    const full = { snowCover: 0, snow: '#ffffff', snowfall: 0, lamp: d.moteGlow, aurora: 0, ...d };
+    const full = {
+      snowCover: 0, snow: '#ffffff', snowfall: 0, lamp: d.moteGlow, aurora: 0,
+      stars: d.aurora ?? 0, rain: 0, wind: 1, ...d,
+    };
     const p = {} as Palette;
     for (const k of COLOR_KEYS) p[k] = new THREE.Color(full[k]);
     for (const k of NUMBER_KEYS) p[k] = full[k];
@@ -165,6 +172,117 @@ const parse = (defs: PaletteDef[]) =>
   });
 const SUMMER = parse(DEFS);
 const SNOWY = parse(WINTER);
+
+const C_DAWN_TOP = new THREE.Color('#6e8bb8');
+const C_DAWN_HORIZON = new THREE.Color('#f3dfd3');
+const C_DAWN_SUN = new THREE.Color('#ffead0');
+const C_DAWN_HEMI = new THREE.Color('#c7d4e6');
+
+const C_DUSK_TOP = new THREE.Color('#384c88');
+const C_DUSK_HORIZON = new THREE.Color('#f6b68a');
+const C_DUSK_SUN = new THREE.Color('#ffb276');
+const C_DUSK_CLOUD = new THREE.Color('#ffc29c');
+const C_DUSK_HEMI = new THREE.Color('#a89ec8');
+
+const C_NIGHT_TOP = new THREE.Color('#091126');
+const C_NIGHT_HORIZON = new THREE.Color('#1c2a46');
+const C_MOON = new THREE.Color('#bdd0ff');
+const C_NIGHT_CLOUD = new THREE.Color('#3a4b70');
+const C_NIGHT_HEMI_SKY = new THREE.Color('#567399');
+const C_NIGHT_HEMI_GND = new THREE.Color('#2f374c');
+const C_NIGHT_MTN = new THREE.Color('#27334f');
+const C_NIGHT_SOIL = new THREE.Color('#3c4352');
+const C_NIGHT_LUSH = new THREE.Color('#304746');
+const C_NIGHT_FOLIAGE = new THREE.Color('#27403e');
+const C_FIREFLY = new THREE.Color('#ffe69c');
+
+const C_MIST_DAY = new THREE.Color('#d5dde2');
+const C_MIST_NIGHT = new THREE.Color('#364660');
+const C_RAIN_DAY = new THREE.Color('#8f9aa6');
+const C_RAIN_NIGHT = new THREE.Color('#1d293e');
+
+function applyAtmosphere(p: Palette) {
+  const tod = timeOfDay();
+  const w = weather();
+
+  if (tod === 'dawn') {
+    p.skyTop.lerp(C_DAWN_TOP, 0.28);
+    p.skyHorizon.lerp(C_DAWN_HORIZON, 0.34);
+    p.sun.lerp(C_DAWN_SUN, 0.35);
+    p.hemiSky.lerp(C_DAWN_HEMI, 0.25);
+    p.sunElevation = Math.min(p.sunElevation, 24);
+    p.sunIntensity *= 0.9;
+    p.fogFar *= 0.86;
+  } else if (tod === 'dusk') {
+    p.skyTop.lerp(C_DUSK_TOP, 0.38);
+    p.skyHorizon.lerp(C_DUSK_HORIZON, 0.45);
+    p.sun.lerp(C_DUSK_SUN, 0.55);
+    p.cloudTint.lerp(C_DUSK_CLOUD, 0.45);
+    p.hemiSky.lerp(C_DUSK_HEMI, 0.3);
+    p.sunElevation = Math.min(p.sunElevation, 11);
+    p.lamp = Math.max(p.lamp, 0.48);
+    p.moteGlow = Math.max(p.moteGlow, 0.32);
+    p.bloom += 0.05;
+  } else if (tod === 'night') {
+    // winter's final tier (aurora) is already a night palette, so ease off there
+    const k = 1 - p.aurora * 0.7;
+    p.skyTop.lerp(C_NIGHT_TOP, 0.88 * k);
+    p.skyHorizon.lerp(C_NIGHT_HORIZON, 0.82 * k);
+    p.sun.lerp(C_MOON, 0.88 * k);
+    p.cloudTint.lerp(C_NIGHT_CLOUD, 0.82 * k);
+    p.hemiSky.lerp(C_NIGHT_HEMI_SKY, 0.75 * k);
+    p.hemiGround.lerp(C_NIGHT_HEMI_GND, 0.65 * k);
+    p.mountain.lerp(C_NIGHT_MTN, 0.72 * k);
+    p.soilDry.lerp(C_NIGHT_SOIL, 0.38 * k);
+    p.soilLush.lerp(C_NIGHT_LUSH, 0.36 * k);
+    p.foliage.lerp(C_NIGHT_FOLIAGE, 0.38 * k);
+    p.mote.lerp(C_FIREFLY, 0.7 * k);
+    p.sunElevation = Math.max(14, Math.min(22, p.sunElevation));
+    p.sunIntensity = Math.min(p.sunIntensity, 1.05);
+    p.hemiIntensity = Math.max(0.82, p.hemiIntensity * 0.95);
+    p.lamp = Math.max(p.lamp, 1);
+    p.stars = Math.max(p.stars, 0.92);
+    p.moteGlow = Math.max(p.moteGlow, winter() ? 0.45 : 0.85);
+    p.moteSize = Math.max(p.moteSize, 2.7);
+    p.bloom = Math.max(p.bloom, 0.34);
+    p.exposure = Math.max(p.exposure, 1.08);
+  }
+
+  if (w === 'clear') {
+    p.cloudCover *= 0.72;
+    p.fogFar *= 1.15;
+  } else if (w === 'mist') {
+    const mistCol = isNight() ? C_MIST_NIGHT : C_MIST_DAY;
+    p.skyHorizon.lerp(mistCol, 0.48);
+    p.skyTop.lerp(mistCol, 0.35);
+    p.cloudTint.lerp(mistCol, 0.4);
+    p.fogNear *= 0.42;
+    p.fogFar *= 0.46;
+    p.sunIntensity *= 0.72;
+    p.cloudCover = Math.min(0.92, p.cloudCover + 0.22);
+    p.stars *= 0.28;
+  } else if (w === 'rain') {
+    const rainCol = isNight() ? C_RAIN_NIGHT : C_RAIN_DAY;
+    p.skyTop.lerp(rainCol, 0.55);
+    p.skyHorizon.lerp(rainCol, 0.45);
+    p.cloudTint.lerp(rainCol, 0.5);
+    p.cloudCover = Math.max(p.cloudCover, 0.86);
+    p.sunIntensity *= 0.58;
+    p.hemiIntensity = Math.max(p.hemiIntensity, 0.88);
+    p.fogNear *= 0.65;
+    p.fogFar *= 0.66;
+    p.stars *= 0.08;
+    p.moteGlow *= 0.25;
+    p.petals *= 0.4;
+    if (winter()) p.snowfall = Math.max(p.snowfall, 0.88);
+    else p.rain = 1;
+  } else if (w === 'wind') {
+    p.cloudCover = Math.max(0.32, Math.min(0.75, p.cloudCover + 0.1));
+    p.fogFar *= 1.05;
+  }
+
+  p.wind = windStrength();
+}
 
 export function makePalette(): Palette {
   return samplePalette(0, {} as Palette);
@@ -182,6 +300,7 @@ export function samplePalette(t: number, out: Palette): Palette {
     out[k] = (out[k] ?? new THREE.Color()).copy(a[k]).lerp(b[k], f);
   }
   for (const k of NUMBER_KEYS) out[k] = a[k] + (b[k] - a[k]) * f;
+  applyAtmosphere(out);
   return out;
 }
 

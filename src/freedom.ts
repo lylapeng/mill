@@ -139,8 +139,9 @@ export class Freedom {
   private herd: HerdMember[] = [];
   private flowers: THREE.InstancedMesh;
   private t = 0;
-  readonly bloom = this.snowy ? 0.5 : 0.45;
-  readonly exposure = 1.05;
+  private dreamMode = false;
+  bloom = this.snowy ? 0.5 : 0.45;
+  exposure = 1.05;
 
   constructor(private input: Input, private sound?: Sound) {
     // at Christmas the sun is just going down behind the tree and the first stars are out
@@ -258,8 +259,9 @@ export class Freedom {
     if (this.resting) this.sound?.graze();
   }
 
-  /** Begin the ending as `animal`; previously freed animals graze nearby. */
-  start(animal: AnimalId, freed: AnimalId[]) {
+  /** Begin the ending (or a misty 15-second daydream) as `animal`; previously freed animals graze nearby. */
+  start(animal: AnimalId, freed: AnimalId[], dream = false) {
+    this.dreamMode = dream;
     this.rider?.dispose();
     this.rider = new Rider(animal);
     this.scene.add(this.rider.group);
@@ -304,11 +306,53 @@ export class Freedom {
       }
     }
     this.heading = 0;
-    this.speed = 7;
+    this.speed = dream ? 5.2 : 7;
     this.resting = false;
     this.restDip = 0;
     this.t = 0;
-    if (!this.snowy) this.applyDusk(0);
+    if (dream) {
+      // dreamy haze: pull the fog close and soften the horizon into a milky glow
+      this.bloom = this.snowy ? 0.65 : 0.62;
+      this.exposure = 1.1;
+      this.fog.near = 5;
+      this.fog.far = 48;
+      const p = this.duskPalette;
+      const mist = new THREE.Color(this.snowy ? '#e8f0f8' : '#f5ebd8');
+      this.fog.color.copy(p.skyHorizon).lerp(mist, 0.48);
+      this.livePalette.skyTop.copy(p.skyTop).lerp(mist, 0.32);
+      this.livePalette.skyHorizon.copy(this.fog.color);
+      this.livePalette.sun.copy(p.sun);
+      this.livePalette.sunElevation = p.sunElevation;
+      this.sky.apply(this.livePalette, Math.PI / 2);
+      if (this.snowy) this.sky.material.uniforms.uStars.value = 0.35;
+      else this.sky.material.uniforms.uStars.value = 0;
+      this.sunLight.color.copy(p.sun);
+      this.sunLight.intensity = 2.3;
+      this.hemiLight.color.copy(p.hemiSky).lerp(mist, 0.3);
+      this.hemiLight.intensity = 1.05;
+      if (!this.snowy) {
+        this.uniforms.uBase.value.copy(DAY_GRASS_BASE);
+        this.uniforms.uTip.value.copy(DAY_GRASS_TIP);
+        this.uniforms.uSun.value.copy(DAY_GRASS_SUN);
+      }
+    } else {
+      this.bloom = this.snowy ? 0.5 : 0.45;
+      this.exposure = 1.05;
+      this.fog.near = 40;
+      this.fog.far = 260;
+      if (this.snowy) {
+        const p = this.duskPalette;
+        this.sky.apply(p, Math.PI / 2);
+        this.sky.material.uniforms.uStars.value = 0.9;
+        this.fog.color.copy(p.skyHorizon);
+        this.sunLight.color.copy(p.sun);
+        this.sunLight.intensity = 2.6;
+        this.hemiLight.color.copy(p.hemiSky);
+        this.hemiLight.intensity = 0.9;
+      } else {
+        this.applyDusk(0);
+      }
+    }
     this.camera.position.set(0, meadowHeight(0, 0) + 1.6, 0);
   }
 
@@ -337,7 +381,7 @@ export class Freedom {
   update(dt: number, time: number) {
     this.t += dt;
     this.uniforms.uTime.value = time;
-    if (!this.snowy) {
+    if (!this.snowy && !this.dreamMode) {
       const night = smoothstep(18, 95, this.t);
       if (night > 0) this.applyDusk(night);
     }

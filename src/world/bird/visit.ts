@@ -4,6 +4,7 @@ import { WALK_RADIUS, type BirdStage } from '../../config';
 import type { Mill } from '../mill';
 import { Behave, type Act } from './behave';
 import { COATS, species, type Species } from './coats';
+import { isClear, isDawn, isNight, isRain } from '../../atmosphere';
 import { winter } from '../../season';
 import { Flock, type Pass } from './flock';
 import { apply } from './rig';
@@ -142,8 +143,9 @@ export class BirdVisit {
         if (this.warm) this.warm = false;
         else this.bird.group.visible = false;
       }
-      if (stage === 'none' || this.flock.flying) return;
-      this.wait -= dt;
+      if (stage === 'none' || this.flock.flying || isNight()) return;
+      const pace = isRain() ? 0.55 : isDawn() && isClear() ? 1.35 : 1;
+      this.wait -= dt * pace;
       if (this.wait > 0 || busy) return;
       if (stage !== 'perch') {
         const { who, dir } = this.flock.start(stage === 'far' ? FAR : NEAR);

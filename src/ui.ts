@@ -367,7 +367,13 @@ export class Ui implements GameUi {
     }, seconds * 1000);
   }
 
-  prompt(v: boolean) {
+  prompt(v: boolean, mode: 'mirage' | 'dream' = 'mirage') {
+    if (v) {
+      const q = this.promptEl.querySelector('.prompt-q');
+      const a = this.promptEl.querySelector('.prompt-a');
+      if (q) q.textContent = mode === 'dream' ? TEXT.dreamPrompt : TEXT.miragePrompt;
+      if (a) a.textContent = mode === 'dream' ? TEXT.dreamAction : TEXT.mirageAction;
+    }
     this.promptEl.classList.toggle('in', v);
   }
 

@@ -91,7 +91,7 @@ export interface GameUi {
   toast(text: string, seconds?: number): void;
   /** A new tier gets its own moment: its name, large, and one line beneath. */
   tier(kind: 'mill' | 'scene', tier: number, name: string, line: string): void;
-  prompt(v: boolean): void;
+  prompt(v: boolean, mode?: 'mirage' | 'dream'): void;
   /** Tug-of-war gauge while straining against the rope toward the mirage. */
   rope(active: boolean, strain: number, wear: number): void;
   /** Quiet contextual cue near the cadence bar (empty string hides it). */

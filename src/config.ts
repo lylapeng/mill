@@ -249,6 +249,35 @@ export const TEXT = {
   horseGallopCue: '疾驰',
   donkeyStubbornCue: '它停下来望了望远处',
   donkeyCharged: '它记住了远处的方向。',
+  /** mill tier quirks */
+  gearCue: '铜齿咬合',
+  steamGlideCue: '蒸汽正足，可以歇一口气',
+  starGlideCue: '星辉流转，步子变得极轻',
+  stagBirdLoosen: '{bird}唱完了一整段，你脖子上的绳结也悄悄松了一点。',
+  /** returning freed companion */
+  companionArrive: '篱笆外面，那头曾走进草原的{name}回来站了一会儿。',
+  companionHay: '它走之前在磨道边留下了一撮干草。',
+  companionLoosen: '它看着你缓步走过，脖子上的绳结似乎松了一点。',
+  /** quiet arrival line describing today's time of day and weather */
+  atmosphere: {
+    nightLamp: '夜深了，屋子里的窗灯正暖暖地亮着。',
+    night: '深夜的院子静悄悄的，头顶挂着稀疏的星光。',
+    rain: '今天院子里下起了阵雨，泥土里透出一股潮气。',
+    snowFlurry: '今天雪落得比平时密了一些，风里裹着细碎的雪花。',
+    mist: '今天院子里浮着一层薄雾，远山只剩下了淡淡的影子。',
+    wind: '今天的风很大，草叶和树梢都被吹得向一边倒去。',
+    dawn: '清晨的院子还带着凉意，天边刚透出浅浅的微光。',
+    dusk: '黄昏的光落在磨盘上，空气里慢慢染上了一层暖色。',
+    afternoon: '午后的阳光正好，院子里安静得只听得见微风。',
+  },
+  companionCue: '放慢步子，和旧伙伴打个照面',
+  hayCue: '停步，吃一口旧伙伴留下的干草',
+  hayEaten: '干草里还带着草原的风，你的步子轻快了许多。',
+  /** daydream (unlocked after reaching freedom once) */
+  dreamPrompt: '走神了，好像又想起了那片草原。',
+  dreamAction: '空格　做一会儿梦',
+  touchDreamAction: '做一会儿梦',
+  dreamWake: '梦醒了，石磨还在身侧慢慢转着。',
   freeLine: '你自由了。',
   freeGrass: '这片草原，是真的。',
   /** the grassland lies under snow at Christmas */

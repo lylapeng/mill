@@ -8,6 +8,7 @@ import { Ui } from './ui';
 import { platform } from './platform';
 import { Animal, loadModels } from './world/models';
 import { setSeason } from './season';
+import { setTimeOfDay, setWeather, type TimeOfDay, type Weather } from './atmosphere';
 import { roster } from './minigame/stag';
 import { useTable } from './locale';
 import { setWesternNumbers } from './ui-api';
@@ -28,8 +29,18 @@ document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
 document.title = TEXT.title;
 
 // ?season=xmas previews the Christmas snow on any date, ?season=none turns it off
-const seasonParam = new URLSearchParams(location.search).get('season');
+// ?time=dawn|afternoon|dusk|night & ?weather=clear|mist|rain|wind preview daily atmosphere
+const qStart = new URLSearchParams(location.search);
+const seasonParam = qStart.get('season');
 if (seasonParam) setSeason(seasonParam === 'xmas' ? 'xmas' : null);
+const timeParam = qStart.get('time');
+if (timeParam === 'dawn' || timeParam === 'afternoon' || timeParam === 'dusk' || timeParam === 'night') {
+  setTimeOfDay(timeParam);
+}
+const weatherParam = qStart.get('weather');
+if (weatherParam === 'clear' || weatherParam === 'mist' || weatherParam === 'rain' || weatherParam === 'wind') {
+  setWeather(weatherParam);
+}
 
 // the animals are the only files to fetch; wait for them before building the world
 const loading = document.createElement('div');
@@ -94,9 +105,15 @@ if (import.meta.env.DEV) {
   }
   // THREE and Animal are here for staging shots (icons, share images) from the console
   (window as unknown as { __mill: unknown }).__mill = {
-    yard: app.yard, get game() { return app.game; }, get freedom() { return app.freedom; },
+    app, yard: app.yard, get game() { return app.game; }, get freedom() { return app.freedom; },
     startRun: (run: RunState) => app.startRun(run), loadRun, THREE, Animal,
     toFreedom: () => app.game && app.reachFreedom(app.game.run),
+    toDream: () => app.enterDaydream(),
+    setAtmosphere: (t?: TimeOfDay, w?: Weather) => {
+      if (t) setTimeOfDay(t);
+      if (w) setWeather(w);
+      app.yard.refreshAtmosphere();
+    },
     music: app.music,
   };
 }
