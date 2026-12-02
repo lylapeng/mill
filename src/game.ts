@@ -592,8 +592,11 @@ export class MillGame {
       if (this.companionTimer <= 0) {
         const kind = this.companion.pickKind(this.freed, this.animal.id);
         if (kind) {
-          // appear ahead along the circle so the player walks right toward it as it reaches the fence
-          const angle = this.run.angle + 1.05 + Math.random() * 0.45;
+          // appear far enough ahead that the player, at today's pace, is walking toward it just as it
+          // reaches the fence (~4.5 s from the mist; it ends ~0.15 rad short of where it spawned).
+          // A fixed ~1.2 rad lead had a steady walker pass it before it arrived, so it was only ever behind.
+          const lead = (this.speed / WALK_RADIUS) * 4.45 + 0.85 + (Math.random() - 0.5) * 0.3;
+          const angle = this.run.angle + clamp(lead, 1.05, 4.6);
           this.companion.spawn(angle, kind);
           this.companionSlowT = 0;
           this.ui.toast(fill(TEXT.companionArrive, { name: ANIMALS[kind].name }), 3.6);
@@ -710,7 +713,8 @@ export class MillGame {
       const dx = this.companion.pos.x - cam.position.x, dz = this.companion.pos.z - cam.position.z;
       const ahead = -Math.sin(a) * dx + Math.cos(a) * dz;
       const inward = -Math.cos(a) * dx - Math.sin(a) * dz;
-      if (ahead > -1.5) target = clamp(Math.atan2(inward, Math.max(0.5, ahead)), -1.15, HEAD_YAW);
+      // aim a little inward of it so it stands beside our own head rather than behind it
+      if (ahead > -1.5) target = clamp(Math.atan2(inward, Math.max(0.5, ahead)) + 0.22, -1.15, HEAD_YAW);
     }
     // a visiting bird draws the eye, unless the player is already looking somewhere
     const watching = this.glance <= 0 && mouseYaw === 0 && this.bird.here && this.grazeT <= 0;

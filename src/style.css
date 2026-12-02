@@ -386,6 +386,8 @@ button {
   position: absolute;
   left: 50%;
   top: 22%;
+  width: max-content;
+  max-width: calc(100% - 2 * var(--pad));
   transform: translate(-50%, 10px);
   text-align: center;
   opacity: 0;
@@ -499,6 +501,8 @@ button {
   .portrait { width: 30vw; }
   .steps { bottom: 18px; }
   .rope-ui { top: 34%; }
+  /* below the upgrade cards and the notices */
+  .prompt { top: 40%; }
   .keepsake-grid { grid-template-columns: repeat(2, auto); }
 }
 
@@ -524,4 +528,5 @@ html[lang='en'] .tier-name { font-size: clamp(26px, 6.4vw, 64px); }
   /* on a phone the upgrade cards reach about 40% down; the long English tier names sat on them */
   html[lang='en'] .notices { top: 43%; }
   html[lang='en'] .rope-ui { top: 43%; }
+  html[lang='en'] .prompt { top: 50%; }
 }
