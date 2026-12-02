@@ -31,6 +31,9 @@
   --r-s: 6px;
   --r-m: 14px;
   --pad: 30px;
+  /* the upgrade cards' column on the right; centred text keeps this much clear on both sides */
+  --card-w: 164px;
+  --clear: calc(var(--pad) + var(--card-w) + 16px);
 
   --lift: 0 1px 2px rgba(20, 14, 8, 0.45), 0 1px 12px rgba(20, 14, 8, 0.35);
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
@@ -226,7 +229,7 @@ button {
 .upgrades { position: absolute; top: 26px; right: var(--pad); display: flex; flex-direction: column; gap: 10px; }
 .card {
   position: relative;
-  width: 164px;
+  width: var(--card-w);
   padding: 12px 14px 14px;
   text-align: left;
   border: 1px solid var(--line);
@@ -363,11 +366,12 @@ button {
 
 /* ── notices and prompt ───────────────────────────────── */
 
-.notices { position: absolute; left: 0; right: 0; top: 28%; display: grid; justify-items: center; }
+.notices { position: absolute; left: 0; right: 0; top: 28%; padding-inline: var(--clear); display: grid; justify-items: center; }
 .notice {
   grid-area: 1 / 1;
   padding: 0 16px;
   text-align: center;
+  text-wrap: balance;
   opacity: 0;
   transform: translateY(8px);
   transition: opacity 1.2s ease, transform 1.2s var(--ease);
@@ -387,8 +391,9 @@ button {
   left: 50%;
   top: 22%;
   width: max-content;
-  max-width: calc(100% - 2 * var(--pad));
+  max-width: calc(100% - 2 * var(--clear));
   transform: translate(-50%, 10px);
+  text-wrap: balance;
   text-align: center;
   opacity: 0;
   transition: opacity 0.8s ease, transform 0.8s ease;
@@ -492,18 +497,29 @@ button {
 }
 
 @media (max-width: 640px) {
-  :root { --pad: 16px; }
+  :root { --pad: 16px; --card-w: 128px; }
   .stats, .upgrades { top: 16px; }
   .flour-value { font-size: 32px; }
-  .card { width: 128px; padding: 10px 12px 12px; }
+  .card { padding: 10px 12px 12px; }
   .card-name { font-size: 17px; }
   .herd { gap: 6px; }
   .portrait { width: 30vw; }
   .steps { bottom: 18px; }
-  .rope-ui { top: 34%; }
-  /* below the upgrade cards and the notices */
-  .prompt { top: 40%; }
+  /* too narrow to sit beside the cards, so the centre texts go below them (the cards end about 254px down) */
+  .notices { top: max(43%, 270px); padding-inline: 0; }
+  .rope-ui { top: max(43%, 270px); }
+  /* far enough below a two-line notice, and clear of the hooves on short phones */
+  .prompt { top: min(max(58%, 400px), calc(100% - 190px)); max-width: calc(100% - 2 * var(--pad)); }
   .keepsake-grid { grid-template-columns: repeat(2, auto); }
+}
+
+/* a phone on its side: smaller cards, and the right-hand mirage arrow drops below them, above the mute button */
+@media (max-height: 500px) and (min-width: 641px) {
+  :root { --pad: 20px; --card-w: 128px; }
+  .stats, .upgrades { top: 16px; }
+  .card { padding: 10px 12px 12px; }
+  .card-name { font-size: 17px; }
+  .edge-hint.right .edge-mark { top: auto; bottom: 84px; transform: none; }
 }
 
 /* The English web page (main.ts sets lang="en"): Latin type wants far less tracking than the Chinese lines, and a
@@ -524,9 +540,8 @@ html[lang='en'] .tier-card.in .tier-name { letter-spacing: 0.04em; }
 html[lang='en'] .tier-name, html[lang='en'] .portrait-name { margin-left: 0; }
 /* English tier names run three times as wide as the Chinese two characters; on a phone they reached the upgrade cards */
 html[lang='en'] .tier-name { font-size: clamp(26px, 6.4vw, 64px); }
-@media (max-width: 640px) {
-  /* on a phone the upgrade cards reach about 40% down; the long English tier names sat on them */
-  html[lang='en'] .notices { top: 43%; }
-  html[lang='en'] .rope-ui { top: 43%; }
-  html[lang='en'] .prompt { top: 50%; }
+
+/* a phone on its side (after the English sizes so it wins): a long tier name must stay above the hooves */
+@media (max-height: 500px) and (min-width: 641px) {
+  .tier-name, html[lang='en'] .tier-name { font-size: 34px; }
 }

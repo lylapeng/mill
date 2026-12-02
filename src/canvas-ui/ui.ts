@@ -697,7 +697,8 @@ export class CanvasUi implements GameUi {
     this.paintEdgeHints();
     this.paintStats();
     const cardsBottom = this.paintCards();
-    this.noticeY = this.portrait && this.compact ? Math.max(h * 0.3, cardsBottom + 40) : h * 0.28;
+    // portrait (tablets too): the centre texts run the full width, so they go below the cards
+    this.noticeY = this.portrait ? Math.max(h * 0.3, cardsBottom + 40) : h * 0.28;
     this.paintSteps();
     ctx.globalAlpha = 1;
   }
